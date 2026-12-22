@@ -162,12 +162,18 @@ class RunAgent:
             return masked if isinstance(value, list) else (masked[0] if masked
                                                            else None)
 
+        from .application_usecases import RunAppQuery
+
+        def named_query(app_id, alias, params):
+            return RunAppQuery(self._ctx)(workspace_id, app_id, actor, alias,
+                                          params=params, agent=True)
+
         run = AgentRunner(
             gateway, effective, context_text, max_steps=max_steps,
             # agent actions are governed like any other capability invocation
             invoker=make_audited_invoker(self._ctx, workspace_id, gateway,
                                           actor=actor),
-            masker=masker,
+            masker=masker, named_query=named_query,
         ).run(goal)
         run_dict = run.to_dict()
         run_dict.update({"id": run.run_id, "workspace_id": workspace_id,

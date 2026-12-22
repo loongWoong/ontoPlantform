@@ -14,6 +14,7 @@ license = { text = "MIT" }
 dependencies = []
 
 [project.optional-dependencies]
+external = ["PyMySQL>=1.1", "trino>=0.330"]
 kernel = ["ontology-runtime>=0.1.1"]
 mcp = ["mcp>=1.0"]
 # Official interop plugins: only needed to *verify* exported artifacts

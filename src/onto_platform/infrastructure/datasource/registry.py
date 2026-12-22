@@ -15,7 +15,13 @@ def register(kind: str, connector_cls: type) -> None:
     _CONNECTORS[kind] = connector_cls
 
 
-def connector_for(kind: str, config: dict) -> DataSourceConnector:
+REMOTE_KINDS = ("mysql", "trino", "elasticsearch")
+
+
+def connector_for(kind: str, config: dict, workspace_id=None) -> DataSourceConnector:
+    if kind in REMOTE_KINDS:
+        from .remote import ProfileConnector
+        return ProfileConnector(kind, config, workspace_id)
     cls = _CONNECTORS.get(kind)
     if cls is None:
         raise ValidationError(

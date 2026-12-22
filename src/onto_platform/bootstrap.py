@@ -401,6 +401,8 @@ class ApplicationUseCases:
         self.attach_ui_artifact = AttachUiArtifact(ctx)
         self.add_agent = AddAgent(ctx)
         self.publish = PublishApplication(ctx)
+        from .application.semantic_query import ReadPlans
+        self.read_plans = ReadPlans(ctx)
         self.run_query = RunAppQuery(ctx)
         self.run_agent = RunAppAgent(ctx)
         self.get = GetApplication(ctx)

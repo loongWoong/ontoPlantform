@@ -108,20 +108,21 @@ def _seed_generic_workspace(platform) -> str:
     return wid
 
 
-def _engine_available() -> bool:
-    from onto_platform.interfaces import smart_ui
+def test_bundled_engine_without_external_checkout(platform, workspace_id, monkeypatch):
+    from onto_platform.application.smartui import bridge
 
-    try:
-        smart_ui._engine()
-    except ValidationError:
-        return False
-    return True
-
-
-pytestmark = pytest.mark.skipif(
-    not _engine_available(),
-    reason="vibe-可视化engine source checkout is required for smart-ui tests",
-)
+    monkeypatch.setattr(bridge, "_ENGINE_MODULES", None)
+    monkeypatch.setattr(bridge, "_engine_candidates", lambda: [])
+    assert bridge.smart_ui_engine_available()
+    result = compile_smart_ui(platform, workspace_id, "admin", "为什么异常", ["viewer"])
+    compiled = result["compiled"]
+    assert compiled["artifacts"]["engineVersion"].endswith("-bundled")
+    assert compiled["artifacts"]["ruleTrace"]["matched"]
+    assert compiled["permissions"]["allowed"] == []
+    assert "Mutation(" not in compiled["program"]
+    assert set(compiled["toolsInProgram"]) <= result["bundle"]["viewPayloads"].keys()
+    assert compiled["programHash"] == compile_smart_ui(
+        platform, workspace_id, "admin", "为什么异常", ["viewer"])["compiled"]["programHash"]
 
 
 def _add_scan_capability(platform, wid: str):

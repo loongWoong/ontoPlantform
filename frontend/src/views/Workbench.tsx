@@ -1,7 +1,8 @@
+import { ObjectWorkspace } from "./ObjectWorkspace";
 import { useMemo, useState } from "react";
 import { ArrowRight, ArrowClockwise, Plus } from "@phosphor-icons/react";
 import {
-  api, type AuditEvent, type DomainEvent, type Ontology, type ReleaseList,
+  api, type Application, type Capability, type Projection, type QueryCatalog, type AuditEvent, type DomainEvent, type Ontology, type ReleaseList,
   type RuntimeDescribe, type SloReport, type WorkspaceMetrics,
 } from "../api";
 import { useAction, usePlatform } from "../store";
@@ -24,7 +25,10 @@ interface Bundle {
   capsPublished: number;
   apps: number;
   objects: number;
-  instances: number;
+  instances: number | null;
+  catalog: QueryCatalog | null;
+  appRows: Application[]; capRows: Capability[]; projectionRows: Projection[];
+  publishedApps: number;
   audit: AuditEvent[];
   events: DomainEvent[];
   metrics: WorkspaceMetrics | null;
@@ -38,23 +42,24 @@ interface NextStep {
 
 /** 工作台：五步主流程 + 真实计数 + 下一步直达，不展示任何假数据。 */
 export function Workbench() {
-  const { wid, workspaceName, go, toast, reloadWorkspaces, online, refreshRuntime } = usePlatform();
+  const { wid, workspaceName, go, toast, reloadWorkspaces, setWorkspace, online, refreshRuntime } = usePlatform();
   const [name, setName] = useState("");
   const [refreshing, setRefreshing] = useState(false);
 
   const { run: createWs, running } = useAction(async () => {
     const trimmed = name.trim();
     if (!trimmed) { toast("请填写工作空间名称", "err"); return; }
-    await api.createWorkspace(trimmed, "");
+    const created = await api.createWorkspace(trimmed, "");
     setName("");
     await reloadWorkspaces();
     toast(`工作空间「${trimmed}」已创建，下一步定义本体`, "ok");
-    go("ontology");
+    setWorkspace(created.id);
+    location.hash = "#/w/" + encodeURIComponent(created.id) + "/ontology";
   }, [name]);
 
   const bundle = useLoad<Bundle | null>(async () => {
     if (!wid) return null;
-    const [ont, rt, sources, projections, caps, apps, audit, events, metrics, slo, releases] =
+    const [ont, rt, sources, projections, caps, apps, audit, events, metrics, slo, releases, catalog] =
       await Promise.all([
         api.ontology(wid).catch(() => null),
         api.runtime(wid).catch(() => null),
@@ -67,14 +72,13 @@ export function Workbench() {
         api.metrics(wid).catch(() => null),
         api.slo(wid).catch(() => null),
         api.releases(wid).catch(() => null),
+        api.queryCatalog(wid).catch(() => null),
       ]);
     const runtimeObjects = rt ? (rt.objects || []) : [];
-    const instances = (
-      await Promise.all(
-        runtimeObjects.map(o => api.find(wid, o.name, {}).then(r => r.length).catch(() => 0)),
-      )
-    ).reduce((sum, n) => sum + n, 0);
+    const instances = metrics?.indicators.objects_total ?? null;
     return {
+      catalog, appRows: apps, capRows: caps, projectionRows: projections,
+      publishedApps: apps.filter(a => a.lifecycle === "published").length,
       ont, rt,
       sources: sources.length, projections: projections.length,
       caps: caps.length, capsPublished: caps.filter(c => c.lifecycle === "published").length,
@@ -105,8 +109,8 @@ export function Workbench() {
       to: "ontology", label: "去建模",
     },
     {
-      n: "03", title: "接入现实数据", done: !!b && b.projections > 0,
-      desc: b ? `${b.sources} 个数据源 · ${b.projections} 个映射 · ${fmtNum(b.instances)} 个实例` : "读取中…",
+      n: "03", title: "接入现实数据", done: !!b && (b.projections > 0 || !!b.catalog?.plans.length),
+      desc: b ? `${b.sources} 个数据源 · ${b.projections} 个投影 · ${b.catalog?.plans.length ?? "–"} 个外部查询` : "读取中…",
       to: "data", label: "去接入",
     },
     {
@@ -115,7 +119,7 @@ export function Workbench() {
       to: "capability", label: "去创建",
     },
     {
-      n: "05", title: "组装业务应用", done: !!b && b.apps > 0,
+      n: "05", title: "组装业务应用", done: !!b && b.publishedApps > 0,
       desc: b ? `${b.apps} 个应用入口` : "读取中…",
       to: "application", label: "去组装",
     },
@@ -131,10 +135,10 @@ export function Workbench() {
     else if (!relations) list.push({ title: "给对象之间补一条关系", desc: "关系决定对象实例能被怎样检索和推理。", to: "ontology", cta: "补关系" });
     if (objectTypes && !b.rt) list.push({ title: "发布本体，让运行时生效", desc: "发布之后对象实例才能进来，能力才能被调用。", to: "ontology", cta: "去发布" });
     if (!b.sources) list.push({ title: "接入第一个数据源", desc: "静态样例、SQLite、REST 接口或已有对象表。", to: "data", cta: "接数据" });
-    else if (!b.projections) list.push({ title: "把数据映射成对象", desc: "映射决定一条记录落到哪个对象类型。", to: "data", cta: "配映射" });
-    else if (b.instances === 0) list.push({ title: "跑一次同步", desc: "把源数据写进运行时，之后就能查询和联动。", to: "data", cta: "去同步" });
-    if (b.rt && !b.capsPublished) list.push({ title: "发布一个业务能力", desc: "业务人员和 AI 只能通过能力改变世界。", to: "capability", cta: "建能力" });
-    if (b.capsPublished && !b.apps) list.push({ title: "组装第一个应用", desc: "视图、查询、智能目标挂在应用下，业务才有入口。", to: "application", cta: "组装应用" });
+    else if (!b.projections && !b.catalog?.plans.length) list.push({ title: "选择对象的数据来源", desc: "按需读取外部数据，或通过映射同步到本体。", to: "data", cta: "配映射" });
+    else if (b.projections && b.instances === 0) list.push({ title: "跑一次同步", desc: "把源数据写进运行时，之后就能查询和联动。", to: "data", cta: "去同步" });
+    if (b.rt && b.instances && !b.capsPublished) list.push({ title: "发布一个业务能力", desc: "业务人员和 AI 只能通过能力改变世界。", to: "capability", cta: "建能力" });
+    if (b.rt && !b.apps) list.push({ title: "组装第一个应用", desc: "视图、查询、智能目标挂在应用下，业务才有入口。", to: "application", cta: "组装应用" });
     const pending = b.metrics?.indicators?.events_pending ?? 0;
     if (pending > 0) list.push({ title: `投递 ${fmtNum(pending)} 条积压事件`, desc: "事件是过程记录，积压说明订阅方没有跟上节奏。", to: "operations", cta: "去运行页" });
     if (b.slo && aggregateSloStatus(b.slo) === "breach") list.push({ title: "处理 SLO 违规", desc: "成功率、未知率或新鲜度有一项越线，先查运行时。", to: "operations", cta: "看指标", tone: "amber" });
@@ -159,7 +163,7 @@ export function Workbench() {
         kicker={wid ? "Workspace" : "Console"}
         title={wid ? workspaceName || "工作台" : "把一个业务世界立起来"}
         desc={wid
-          ? "本体、数据、能力、应用在同一条链路上；这里只汇总运行时里真正生效的结构与最近活动。"
+          ? "选择一个对象，查看它的关系、数据来源、业务动作和应用查询。"
           : "从零开始：先建工作空间，再定义本体、接入数据、沉淀能力、组装应用。"}
         meta={wid ? (
           <>
@@ -212,11 +216,13 @@ export function Workbench() {
         </>
       ) : (
         <>
+          {b?.catalog && <ObjectWorkspace catalog={b.catalog} apps={b.appRows} caps={b.capRows} projections={b.projectionRows} />}
+          {b && !b.catalog && <ErrorNote text="对象目录读取失败，请检查服务版本与权限。" onRetry={bundle.reload}/>}
           <div className="bento">
             <div className="col-3"><Stat label="对象类型" value={bundle.loading ? "…" : fmtNum(b?.objects)} unit={b?.rt ? "类" : undefined} foot={b?.rt ? "运行时已生效" : "尚未发布"} tone={b?.rt ? "sunken" : "amber"} /></div>
-            <div className="col-3"><Stat label="对象实例" value={bundle.loading ? "…" : fmtNum(b?.instances)} foot={b?.projections ? `${b.projections} 个映射` : "还没有映射"} /></div>
+            <div className="col-3"><Stat label="本体实例" value={bundle.loading ? "…" : fmtNum(b?.instances)} foot={`${b?.projections ?? "–"} 个投影 · ${b?.catalog?.plans.length ?? "–"} 个外部查询`} /></div>
             <div className="col-3"><Stat label="已发布能力" value={bundle.loading ? "…" : `${b?.capsPublished ?? 0}`} unit={`/ ${b?.caps ?? 0}`} foot={b?.capsPublished ? "可以调用" : "能力页创建"} tone={b?.capsPublished ? "green" : "sunken"} /></div>
-            <div className="col-3"><Stat label="应用入口" value={bundle.loading ? "…" : fmtNum(b?.apps)} foot={b?.apps ? "业务人员可打开" : "还没有应用"} /></div>
+            <div className="col-3"><Stat label="应用入口" value={bundle.loading ? "…" : fmtNum(b?.apps)} foot={`${b?.publishedApps ?? "–"} 个已发布`} /></div>
           </div>
 
           <div className="bento gap-top">
@@ -266,20 +272,6 @@ export function Workbench() {
               </Card>
             </div>
           </div>
-
-          <Card title="上线路径" sub="五个阶段，完成状态来自最近一次读取的本体、映射、能力与应用计数。">
-            <div className="pipeline">
-              {steps.map(s => (
-                <button type="button" className="pipe-step" key={s.n} data-done={s.done ? "true" : "false"}
-                        disabled={!s.to} onClick={() => s.to && go(s.to)}>
-                  <span className="pipe-index">STEP {s.n}</span>
-                  <span className="pipe-title">{s.title}</span>
-                  <span className="pipe-desc">{s.desc}</span>
-                  <span className="pipe-state">{s.done ? "已完成" : s.label ? `待完成 · ${s.label}` : "未开始"}</span>
-                </button>
-              ))}
-            </div>
-          </Card>
 
           <Card title="使用驱动" sub="业务方是否真的在用这个语义世界（全时计数，区别于窗口化 SLO 的“运行得好不好”）。"
                 aside={<Btn size="sm" variant="link" onClick={() => go("assistant")}>去提问</Btn>}>

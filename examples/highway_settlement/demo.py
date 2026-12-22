@@ -243,45 +243,7 @@ def banner(title: str) -> None:
     print(f"\n{'=' * 66}\n  {title}\n{'=' * 66}")
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="高速清分结算业务实例")
-    parser.add_argument("--db", default=".onto/platform.db",
-                        help="SQLite 库路径（默认 .onto/platform.db，和控制台共用）")
-    parser.add_argument("--memory", action="store_true",
-                        help="使用内存平台（不落盘，跑完即释放）")
-    args = parser.parse_args(argv)
-
-    if args.memory:
-        platform = build_platform(PlatformConfig(store="memory"))
-        target = "内存平台（--memory）"
-    else:
-        db_path = Path(args.db)
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        platform = build_platform(PlatformConfig(store="sqlite", db_path=str(db_path)))
-        target = f"SQLite {db_path}"
-
-    passes, splits, settlements = build_data()
-    rows = {
-        "passes": passes, "splits": splits, "settlements": settlements,
-    }
-    assets = []
-    for asset in ASSETS:
-        cfg = dict(asset["config"])
-        if cfg.get("rows") is None:
-            cfg["rows"] = rows[asset["name"]]
-        assets.append({"name": asset["name"], "config": cfg})
-
-    print(f"目标平台：{target}")
-
-    # ---------------------------------------------------------- 1 workspace
-    banner("Step 0 · 工作空间")
-    ws = platform.workspaces.create("高速清分结算", actor="admin",
-                                    description="高速通行费清分与运营单位结算")
-    wid = ws["id"]
-    platform.workspaces.add_member(wid, "settlement", "editor", "admin")
-    platform.workspaces.add_member(wid, "auditor", "viewer", "admin")
-    print(f"workspace: {ws['name']} ({wid})  成员: admin(owner) settlement(editor) auditor(viewer)")
-
+def publish_schema(platform, wid):
     # ---------------------------------------------------------- 2 ontology
     banner("Step 1 · 本体：清分结算的概念模型")
     platform.ontologies.create(wid, "highway_settlement", actor="admin",
@@ -343,6 +305,48 @@ def main(argv: list[str] | None = None) -> int:
           f"校验：{'通过' if not problems else problems}")
     platform.ontologies.publish(wid, "admin")
     print("已发布 → Kernel Schema")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="高速清分结算业务实例")
+    parser.add_argument("--db", default=".onto/platform.db",
+                        help="SQLite 库路径（默认 .onto/platform.db，和控制台共用）")
+    parser.add_argument("--memory", action="store_true",
+                        help="使用内存平台（不落盘，跑完即释放）")
+    args = parser.parse_args(argv)
+
+    if args.memory:
+        platform = build_platform(PlatformConfig(store="memory"))
+        target = "内存平台（--memory）"
+    else:
+        db_path = Path(args.db)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        platform = build_platform(PlatformConfig(store="sqlite", db_path=str(db_path)))
+        target = f"SQLite {db_path}"
+
+    passes, splits, settlements = build_data()
+    rows = {
+        "passes": passes, "splits": splits, "settlements": settlements,
+    }
+    assets = []
+    for asset in ASSETS:
+        cfg = dict(asset["config"])
+        if cfg.get("rows") is None:
+            cfg["rows"] = rows[asset["name"]]
+        assets.append({"name": asset["name"], "config": cfg})
+
+    print(f"目标平台：{target}")
+
+    # ---------------------------------------------------------- 1 workspace
+    banner("Step 0 · 工作空间")
+    ws = platform.workspaces.create("高速清分结算", actor="admin",
+                                    description="高速通行费清分与运营单位结算")
+    wid = ws["id"]
+    platform.workspaces.add_member(wid, "settlement", "editor", "admin")
+    platform.workspaces.add_member(wid, "auditor", "viewer", "admin")
+    print(f"workspace: {ws['name']} ({wid})  成员: admin(owner) settlement(editor) auditor(viewer)")
+
+    publish_schema(platform, wid)
 
     # ---------------------------------------------------------- 3 data
     banner("Step 2 · 数据：通行 / 清分 / 结算装入运行时")

@@ -48,9 +48,7 @@ ROLE_IDS = tuple(role["id"] for role in ROLE_OPTIONS)
 
 PLATE_RE = re.compile(r"[\u4e00-\u9fa5][A-Z][A-Z0-9]{4,7}")
 
-# Engine (source checkout) location.  The platform stays installable without
-# the compiler; the smart-ui endpoints simply return a clear 4xx until the
-# engine is available or ONTO_UI_ENGINE_SRC points at ``engine/src``.
+# Prefer a supplied engine checkout, otherwise use the bundled compiler.
 _ENGINE_MODULES: dict[str, Any] | None = None
 
 
@@ -105,10 +103,10 @@ def _engine() -> dict[str, Any]:
             "source": resolved,
         }
         return _ENGINE_MODULES
-    raise ValidationError(
-        "smart-ui engine is unavailable; set ONTO_UI_ENGINE_SRC to "
-        "vibe-可视化engine/engine/src"
-    )
+    from .engine import modules
+
+    _ENGINE_MODULES = modules()
+    return _ENGINE_MODULES
 
 
 def smart_ui_engine_available() -> bool:
@@ -1990,7 +1988,10 @@ def build_bundle(platform: "Platform", workspace_id: str, actor: str,
             "denied": [],
         }]},
     }
-    if location["points"]:
+    if location["points"] or any(
+        view.get("perspective") == "location"
+        for view in (blueprint or {}).get("views", [])
+    ):
         # The location capability is derived by the engine whenever geo
         # properties exist; its query must always be answerable.
         view_payloads["view_location"] = {"rows": [location]}
@@ -2324,7 +2325,7 @@ def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
 
     bundle = build_bundle(
         platform, workspace_id, actor, ontology_data, bridge, question,
-        context=context,
+        context=context, blueprint=plan.blueprint,
     )
     # Add a short adapter trail so the console can prove where each payload
     # came from without exposing platform internals.

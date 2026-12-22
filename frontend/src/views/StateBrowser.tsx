@@ -1,9 +1,10 @@
+import { propertyPatch } from "../lib/modelDraft";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowClockwise, ArrowRight, MagnifyingGlass } from "@phosphor-icons/react";
-import { api, type Obj, type StateSnapshot } from "../api";
+import { api, type Obj, type ObjectTypeSpec, type StateSnapshot } from "../api";
 import { useAction, usePlatform } from "../store";
 import {
-  Btn, Card, Collapsible, Drawer, Empty, ErrorNote, Field, FilterRowEditor, JsonField,
+  Btn, Card, Collapsible, Drawer, Empty, ErrorNote, Field, FilterRowEditor,
   Loading, ObjectTable, PageHead, Select, TableWrap, Tag, TextInput,
   buildFilters, useLoad, type FilterRow,
 } from "../ui";
@@ -15,6 +16,7 @@ import { valuePreview } from "../lib/value";
 export function StateView() {
   const { wid, objectTypes, params, go } = usePlatform();
   const [type, setType] = useState(params.type || objectTypes[0] || "");
+  const catalog=useLoad(()=>api.queryCatalog(wid!),[wid]);
   const [filters, setFilters] = useState<FilterRow[]>([]);
   const [query, setQuery] = useState<{ type: string; filters: Record<string, unknown> } | null>(null);
   const [openRef, setOpenRef] = useState<string | null>(params.ref || null);
@@ -40,7 +42,7 @@ export function StateView() {
 
   const closeDrawer = () => {
     setOpenRef(null);
-    if (params.ref) go("state");
+    if (params.ref) go("state", {type:params.ref.split("/")[0]});
   };
 
   return (
@@ -59,7 +61,7 @@ export function StateView() {
                onClick={() => { if (query) setQuery({ ...query }); else results.reload(); }}>
             <ArrowClockwise size={14} /> 刷新
           </Btn>
-          <Btn variant="subtle" onClick={() => go("data")}>同步数据</Btn>
+          <Btn variant="subtle" onClick={() => go("data",type?{type}:{})}>接入数据</Btn>
         </>}
       />
 
@@ -70,15 +72,15 @@ export function StateView() {
               <Empty title="运行时还没有对象类型" hint="先发布本体，再把数据同步进来。"
                      action={<Btn size="sm" onClick={() => go("ontology")}>去发布本体</Btn>} />
             ) : (
-              <form className="searchbar" onSubmit={e => { e.preventDefault(); setQuery({ type, filters: buildFilters(filters) }); }}>
+              <form className="searchbar" onSubmit={e => { e.preventDefault(); setQuery({ type, filters: buildFilters(filters,catalog.data?.objects[type]?.properties) }); }}>
                 <Field label="对象类型">
-                  <Select value={type} onChange={e => setType(e.target.value)}>
+                  <Select value={type} onChange={e => {setType(e.target.value);setFilters([]);setQuery({type:e.target.value,filters:{}});}}>
                     {objectTypes.map(t => <option key={t} value={t}>{t}</option>)}
                   </Select>
                 </Field>
                 <div className="searchbar-filters">
                   <Field label="过滤条件" hint="可以不加：属性 + 比较方式 + 值。">
-                    <FilterRowEditor rows={filters.length ? filters : [{ prop: "", op: "", value: "" }]} onChange={setFilters} />
+                    <FilterRowEditor properties={catalog.data?.objects[type]?.properties} rows={filters.length ? filters : [{ prop: "", op: "", value: "" }]} onChange={setFilters} />
                   </Field>
                 </div>
                 <div className="searchbar-go">
@@ -92,7 +94,7 @@ export function StateView() {
             {!results.loading && !query && objectTypes.length > 0 && (
               <Empty title="选一个对象类型开始查" hint="或先去「数据」页把数据同步进来。" />
             )}
-            {!results.loading && query && !results.data?.length && (
+            {!results.loading && !results.error && query && !results.data?.length && (
               <Empty title="这个条件下没有对象" hint="换一组条件，或先同步数据。" />
             )}
             {!results.loading && query && !!results.data?.length && (
@@ -131,7 +133,7 @@ export function StateView() {
 
       {openRef && (
         <ObjectDrawer
-          ref_={openRef}
+          key={openRef} ref_={openRef} schema={catalog.data?.objects[openRef.split("/")[0]]}
           onClose={closeDrawer}
           onMutated={() => results.reload()}
           onDeleted={() => { closeDrawer(); results.reload(); }}
@@ -144,20 +146,24 @@ export function StateView() {
 const stringify = (f: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(f).map(([k, v]) => [k, String(v)]));
 
-function ObjectDrawer({ ref_, onClose, onMutated, onDeleted }: {
+function ObjectDrawer({ ref_, onClose, onMutated, onDeleted,schema }: {
+  schema?:ObjectTypeSpec;
   ref_: string; onClose: () => void; onMutated: () => void; onDeleted: () => void;
 }) {
   const { wid, go, toast, confirm } = usePlatform();
   const [tab, setTab] = useState<"props" | "related" | "changes" | "asof">("props");
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState<Record<string,string>>({});
   const detail = useLoad(async () => {
     if (!wid) return null;
     const [obj, rt] = await Promise.all([api.get(wid, ref_), api.runtime(wid).catch(() => null)]);
     if (!obj) return { obj: null as Obj | null, related: [] as { relation: string; direction: string; items: string[] }[], changes: [] as ChangeEvent[] };
-    const rels = ((rt?.relations) || []).filter(r => r.source === obj.type || r.target === obj.type);
+    const rels = (rt?.relations || []).flatMap(r => [
+      ...(r.source === obj.type ? [{...r,direction:"out"}] : []),
+      ...(r.target === obj.type ? [{...r,direction:"in"}] : []),
+    ]);
     const related = await Promise.all(rels.map(async r => {
-      const direction = r.source === obj.type ? "out" : "in";
+      const direction = r.direction;
       const items = await api.related(wid, ref_, r.name, direction).catch(() => [] as string[]);
       return { relation: r.name, direction, items };
     }));
@@ -175,26 +181,20 @@ function ObjectDrawer({ ref_, onClose, onMutated, onDeleted }: {
 
   const startEdit = () => {
     setTab("props");
-    setDraft(JSON.stringify(obj?.properties || {}, null, 2));
+    setDraft({});
     setEditing(true);
   };
 
-  /** 只提交属性对象；identity 属性由后端拒绝，前端不猜哪些是 identity，只提示。 */
   const save = useAction(async () => {
-    if (!wid || !obj) return;
-    let parsed: unknown;
-    try { parsed = JSON.parse(draft); }
-    catch (e) { toast(`属性不是合法 JSON：${(e as Error).message}`, "err"); return; }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      toast("属性必须是一个 JSON 对象，例如 {\"status\":\"active\"}", "err");
-      return;
-    }
-    const res = await api.updateObject(wid, ref_, parsed as Record<string, unknown>);
+    if (!wid || !obj || !schema) return;
+    const patch=propertyPatch(schema,obj.properties,draft);
+    if(!Object.keys(patch).length) {toast("没有需要保存的变化","warn");return;}
+    const res=await api.updateObject(wid,ref_,patch);
     toast(res.changed.length ? `已更正属性：${res.changed.join("、")}` : "提交完成，属性值没有变化", "ok");
     setEditing(false);
     detail.reload();
     onMutated();
-  }, [wid, ref_, draft, obj]);
+  }, [wid, ref_, draft, obj,schema]);
 
   const askDelete = () => confirm({
     title: `删除对象 ${ref_}？`,
@@ -219,8 +219,9 @@ function ObjectDrawer({ ref_, onClose, onMutated, onDeleted }: {
     <Drawer title={ref_} sub={obj ? `${obj.type} · 对象详情` : ""} onClose={onClose} wide
             footer={obj ? (
               <>
+                {!editing && <Btn size="sm" onClick={()=>go("capability",{type:obj.type,ref:ref_})}>选择业务动作</Btn>}
                 {!editing
-                  ? <Btn size="sm" variant="subtle" onClick={startEdit}>编辑属性</Btn>
+                  ? <Btn size="sm" variant="subtle" disabled={!schema} onClick={startEdit}>编辑属性</Btn>
                   : <>
                       <Btn size="sm" variant="subtle" disabled={save.running} onClick={() => setEditing(false)}>取消编辑</Btn>
                       <Btn size="sm" busy={save.running} onClick={() => void save.run()}>保存更正</Btn>
@@ -228,18 +229,19 @@ function ObjectDrawer({ ref_, onClose, onMutated, onDeleted }: {
                 <Btn size="sm" variant="danger" onClick={askDelete}>删除对象</Btn>
               </>
             ) : undefined}>
+      {detail.error && <ErrorNote text={detail.error} onRetry={detail.reload}/>}
       {detail.loading && <Loading />}
-      {!detail.loading && !obj && <Empty title="没找到这个对象" hint={`引用 ${ref_}`} />}
+      {!detail.loading && !detail.error && !obj && <Empty title="没找到这个对象" hint={`引用 ${ref_}`} />}
       {obj && (
         <>
           <div className="subtabs" role="tablist" tabIndex={0}>
             {([["props", "属性"], ["related", `关系 ${related.length}`], ["changes", `相关记录 ${changes.length}`], ["asof", "历史回读"]] as const)
               .map(([k, l]) => (
-                <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>
+                <button key={k} type="button" role="tab" disabled={editing} aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>
               ))}
           </div>
 
-          {tab === "props" && (
+          {tab === "props" && !editing && (
             <dl className="kv">
               <div className="kv-pair"><dt>类型</dt><dd className="mono">{obj.type}</dd></div>
               {Object.entries(obj.properties || {}).map(([k, v]) => (
@@ -291,12 +293,22 @@ function ObjectDrawer({ ref_, onClose, onMutated, onDeleted }: {
           )}
           {tab === "asof" && wid && <AsOfPanel wid={wid} ref_={ref_} />}
 
-          {editing && (
-            <>
-              <JsonField label="属性 JSON（更正运行时里的值）" value={draft} onChange={setDraft} rows={11} required
-                         hint="只提交属性对象本身；identity 属性（用来生成对象 id）由后端拒绝，改不了。这里只更正运行时值，不改本体定义。" />
-              <p className="muted small">保存后以返回的属性为准刷新抽屉；下次同步是否覆盖取决于投影的 mode。</p>
-            </>
+          {editing && schema && (
+            <div className="designer">
+              <p className="muted small">仅提交发生改变的字段。身份键不可修改，后续同步可能覆盖人工更正。</p>
+              {Object.entries(schema.properties).map(([key,p])=>{
+                const raw=obj.properties[key];
+                const value=draft[key]??(raw==null?"":typeof raw==="object"?JSON.stringify(raw):String(raw));
+                const choices=p.enum?.length?p.enum:p.type==="boolean"?[true,false]:[];
+                const change=(v:string)=>setDraft({...draft,[key]:v});
+                return <Field key={key} label={key} hint={[p.description,p.type,p.unit,p.required&&"必填",schema.identity?.includes(key)&&"身份键"].filter(Boolean).join(" · ")}>
+                  {schema.identity?.includes(key)?<TextInput value={value} disabled/>:
+                    choices.length?<Select value={value} onChange={e=>change(e.target.value)}><option value="">请选择</option>
+                      {choices.map(v=><option key={String(v)}>{String(v)}</option>)}</Select>:
+                      <TextInput type={["integer","number"].includes(p.type)?"number":"text"} step={p.type==="integer"?1:"any"} min={p.minimum??undefined} max={p.maximum??undefined} value={value} onChange={e=>change(e.target.value)}/>}
+                </Field>;
+              })}
+            </div>
           )}
         </>
       )}

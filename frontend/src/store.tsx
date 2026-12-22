@@ -224,15 +224,18 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const runtimeEpoch = useRef(0);
   const refreshRuntime = useCallback(async () => {
+    const epoch = ++runtimeEpoch.current;
     if (!wid) { setObjectTypes([]); setRelationTypes([]); setCompleteness(null); return; }
     let rels: string[] = [];
     try {
       const rt = await api.runtime(wid);
+      if (epoch !== runtimeEpoch.current) return;
       setObjectTypes((rt.objects || []).map(o => o.name));
       rels = Array.from(new Set((rt.relations || []).map(r => r.name)));
       setRelationTypes(rels);
-    } catch { setObjectTypes([]); setRelationTypes([]); }
+    } catch { if (epoch !== runtimeEpoch.current) return; setObjectTypes([]); setRelationTypes([]); }
     // 完成度在前端算：本体 + 能力 + 应用三个真实计数，绝不显示假数字
     try {
       const [onto, caps, apps] = await Promise.all([
@@ -240,6 +243,7 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
         api.capabilities(wid).catch(() => [] as Capability[]),
         api.applications(wid).catch(() => [] as Application[]),
       ]);
+      if (epoch !== runtimeEpoch.current) return;
       const capList = caps || [];
       const appList = apps || [];
       const objectTypes = Object.keys(onto?.objects || {}).length;
@@ -258,7 +262,7 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
         applications: appList.length, published_applications: publishedApps,
         suggestions,
       });
-    } catch { setCompleteness(null); }
+    } catch { if (epoch === runtimeEpoch.current) setCompleteness(null); }
   }, [wid]);
 
   useEffect(() => {

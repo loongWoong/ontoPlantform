@@ -1,3 +1,6 @@
+import { ReadBinding } from "./ReadBinding";
+import { connections, parameterValues } from "../lib/objectFlow";
+import type { QueryCatalog } from "../api";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowsClockwise, CaretRight, Copy, Lightning, PencilSimple, Play, Plus,
@@ -26,7 +29,7 @@ import { smartUiFrameSrc, useSmartUiBridge } from "../smartui-bridge";
 type Stage =
   | { kind: "none" }
   | { kind: "query"; alias: string; data: QueryResult }
-  | { kind: "view"; view: AppView; objects: Obj[] }
+  | { kind: "view"; view: AppView; objects: Obj[]; meta?: QueryResult["meta"] }
   | {
     kind: "agent"; alias: string; answer: string; steps: number; ok: boolean;
     status?: string; verification?: Verification | null;
@@ -50,7 +53,7 @@ function objectiveTagKind(state: ObjectiveState): "ok" | "warn" | "err" | "plain
 
 /** 从应用定义 + 最近一次评估推目标状态：没有样本时绝不显示达标。 */
 export function objectiveState(app: Application, ev?: ObjectiveEvaluation | null): ObjectiveState {
-  if (!app.objective) return "unset";
+  if (!app.objective?.metric) return "unset";
   if (!ev) return "no_data";
   const samples = ev.samples?.length ?? 0;
   if (ev.available === false || samples === 0) return "insufficient";
@@ -73,16 +76,16 @@ export function ApplicationView() {
   const load = useLoad(async () => {
     if (!wid) return { apps: [] as Application[], caps: [] as Capability[] };
     const [list, caps] = await Promise.all([
-      api.applications(wid).catch(() => [] as Application[]),
-      api.capabilities(wid).catch(() => [] as Capability[]),
+      api.applications(wid),
+      api.capabilities(wid),
     ]);
-    const apps = await Promise.all(list.map(a => api.application(wid, a.id).catch(() => a)));
-    return { apps, caps };
+    return { apps:list, caps };
   }, [wid]);
 
   const apps = load.data?.apps || [];
   const caps = load.data?.caps || [];
-  const current = apps.find(a => a.id === selected) || apps[0] || null;
+  const current = apps.find(a => a.id === selected) ||
+    (params.type ? apps.find(a => a.lifecycle === "draft") : undefined) || apps[0] || null;
   // 换应用后旧的发布问题清单不再相关
   useEffect(() => { setPublishProblem(null); }, [current?.id]);
 
@@ -146,6 +149,7 @@ export function ApplicationView() {
         </>}
       />
 
+      {load.error && <ErrorNote text={load.error} onRetry={load.reload}/>}
       {publishProblem && (
         <div className="banner err banner-row">
           <div>
@@ -174,7 +178,7 @@ export function ApplicationView() {
                 <button key={a.id} type="button" role="tab" aria-selected={current?.id === a.id}
                         className="app-item" onClick={() => {
                           setSelected(a.id); setStage({ kind: "none" });
-                          go("application", { app: a.id });
+                          go("application", { ...params, app: a.id, alias: "" });
                         }}>
                   <span className="app-item-main">
                     <span className="app-item-name">{a.name}</span>
@@ -260,12 +264,13 @@ function splitPublishProblems(message: string): string[] {
 }
 
 function CreateApp({ onDone }: { onDone: () => void }) {
-  const { wid, toast, refreshRuntime } = usePlatform();
+  const { wid, toast, refreshRuntime, go, params } = usePlatform();
   const [name, setName] = useState("");
   const { run, running } = useAction(async () => {
     if (!wid) return;
     if (!name.trim()) { toast("请填写应用名称", "err"); return; }
-    await api.createApplication(wid, name.trim(), "");
+    const created=await api.createApplication(wid, name.trim(), "");
+    go("application",{...params,app:created.id,tab:params.cap?"caps":"queries",alias:""});
     toast(`应用「${name.trim()}」已创建`, "ok");
     setName("");
     void refreshRuntime();
@@ -291,12 +296,16 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
   onCloned: (id: string) => void;
 }) {
   const { wid, params, go, toast, confirm } = usePlatform();
+  const catalog = useLoad(()=>api.queryCatalog(wid!),[wid,app.id]);
+  const [agentDraft,setAgentDraft] = useState("");
+  const [viewQuery,setViewQuery] = useState("");
+  useEffect(()=>{if(stage.kind!=="none") document.querySelector(".stage-result")?.scrollIntoView({block:"nearest"});},[stage]);
   const urlTab = APP_TABS.find(t => t === params.tab);
   const [tab, setTab] = useState<AppTab>(urlTab || "views");
   useEffect(() => { if (urlTab) setTab(urlTab); }, [urlTab]);
   const pick = (k: AppTab) => {
     setTab(k);
-    go("application", { app: app.id, tab: k });   // 组成页签进 URL，刷新/分享后仍停在原处
+    go("application", { ...params, tab: k, alias:"" });   // 组成页签进 URL，刷新/分享后仍停在原处
   };
   const views = Object.values(app.views || {});
   const queries = Object.values(app.queries || {});
@@ -315,7 +324,7 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
 
   // 目标评估：应用详情本来就要显示它，列表行复用同一份结果，不额外发请求。
   const objLoad = useLoad(async () => {
-    if (!wid || !app.objective) return null;
+    if (!wid || !app.objective?.metric) return null;
     return api.objective(wid, app.id).catch(() => null);
   }, [wid, app.id, app.objective]);
   const objEv = objLoad.data ?? null;
@@ -430,7 +439,8 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
                       </td>
                       <td className="nowrap">
                         <div className="pill-row">
-                          <OpenView app={app} view={v} onResult={setStage} />
+                          {v.query_alias ? catalog.data && <QueryAction app={app} view={v} alias={v.query_alias} catalog={catalog.data} onResult={setStage} onSaved={catalog.reload}/> :
+                            <OpenView app={app} view={v} onResult={setStage} />}
                           {!published && (
                             <Btn size="sm" variant="subtle"
                                  aria-label={`编辑视图 ${v.alias}`}
@@ -464,16 +474,17 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
         </>
       )}
 
+      {catalog.error && <ErrorNote text={catalog.error} onRetry={catalog.reload}/>}
       {tab === "queries" && (
         <>
-          {!queries.length && <Empty title="还没有查询" hint="查询 = 固定好的过滤条件，业务人员点一下就出结果。" />}
+          {!queries.length && <Empty title="还没有查询" hint="先选择业务对象与关系，再决定读取本体实例还是外部数据。" />}
           {!!queries.length && (
             <TableWrap auto>
               <table>
                 <thead><tr><th>查询</th><th>对象</th><th className="wrap">条件</th><th>操作</th></tr></thead>
                 <tbody>
                   {queries.map(q => (
-                    <tr key={q.alias}>
+                    <tr key={q.alias} className={q.alias===params.alias?"flow-selected":""}>
                       <td className="nowrap"><b>{q.title || q.alias}</b></td>
                       <td className="nowrap">{q.object_type}</td>
                       <td className="wrap" title={JSON.stringify(q.filters)}>
@@ -484,7 +495,11 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
                       </td>
                       <td className="nowrap">
                         <div className="pill-row">
-                          <RunQuery app={app} alias={q.alias} onResult={setStage} />
+                          {catalog.data && <QueryAction
+                            app={app} alias={q.alias} catalog={catalog.data} onResult={setStage}
+                            onAgent={goal=>{setAgentDraft(goal);pick("agents");}}
+                            onSaved={()=>{catalog.reload();setStage({kind:"none"});}}/>}
+                          {!published && <Btn size="sm" variant="subtle" onClick={()=>{setViewQuery(q.alias);setViewEditor({mode:"create"});}}>生成视图</Btn>}
                           {!published && (
                             <Btn size="sm" variant="subtle"
                                  aria-label={`编辑查询 ${q.alias}`}
@@ -492,13 +507,13 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
                               <PencilSimple size={12} /> 编辑
                             </Btn>
                           )}
-                          <Btn size="sm" variant="subtle" disabled={removingPart}
+                          {!published && <Btn size="sm" variant="subtle" disabled={removingPart}
                                aria-label={`移除查询 ${q.alias}`}
                                onClick={() => askRemovePart(
                                  "query", q.alias, `查询「${q.title || q.alias}」`,
                                  "视图仍引用这个查询时不能删除；先移除对应视图，再删除查询。")}>
                             <Trash size={12} /> 移除
-                          </Btn>
+                          </Btn>}
                         </div>
                       </td>
                     </tr>
@@ -507,7 +522,7 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
               </table>
             </TableWrap>
           )}
-          {!published && <AddQuery app={app} onDone={onChanged} />}
+          {!published && catalog.data && <AddQuery app={app} catalog={catalog.data} onDone={onChanged} />}
         </>
       )}
 
@@ -541,7 +556,7 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
               </table>
             </TableWrap>
           )}
-          <AddAgent app={app} onDone={onChanged} />
+          {!published && <AddAgent app={app} initialGoal={agentDraft} onDone={()=>{setAgentDraft("");onChanged();}}/>}
         </>
       )}
 
@@ -619,11 +634,11 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
                        onSaved={() => { setInfoOpen(false); onChanged(); }} />
       )}
       {viewEditor && (
-        <ViewDrawer app={app} queries={queries}
+        <ViewDrawer app={app} queries={queries} initialQuery={viewQuery}
                     mode={viewEditor.mode}
                     view={viewEditor.mode === "edit" ? viewEditor.view : null}
-                    onClose={() => setViewEditor(null)}
-                    onSaved={() => { setViewEditor(null); onChanged(); }} />
+                    onClose={() => {setViewEditor(null);setViewQuery("");}}
+                    onSaved={() => { setViewEditor(null); setViewQuery(""); onChanged(); }} />
       )}
       {queryEditor && (
         <QueryDrawer app={app} query={queryEditor}
@@ -684,7 +699,7 @@ function ObjectivePanel({ app, ev, reload, onChanged }: {
     reload();
   }, [wid, ev?.todo?.id, reload]);
 
-  const objective = ev?.objective || app.objective;
+  const objective = ev?.objective || (app.objective?.metric ? app.objective : undefined);
   const sampleCount = ev?.samples?.length ?? 0;
   const available = !!ev && ev.available !== false && sampleCount > 0;
   const state = objectiveState(app, ev);
@@ -786,11 +801,22 @@ function Stage({ area, onOpenObject, onClear }: { area: Stage; onOpenObject: (r:
 
       {area.kind === "query" && (
         <>
-          <ObjectTable objects={area.data.objects} onOpen={onOpenObject} />
+          {area.data.meta && <div className="card" data-tight="true">
+            <strong>{area.data.meta.explain ? "执行计划 · 未读取数据" : "外部只读 · 各数据源独立读取"}</strong>
+            {!area.data.meta.complete && <p>结果不完整，请翻页或缩小范围。不可用于最终核对。</p>}
+            {area.data.meta.steps.map((step, i) => <p key={i}>
+              {step.operation === "scan" ? "筛选" : "批量关联"} · {step.object_type} · {step.kind} / {step.asset}
+              {step.rows == null ? ` · 最多 ${step.limit} 条` : ` · ${step.rows} 条 · ${step.elapsed_ms} ms`}
+            </p>)}
+            <small>绑定版本 {area.data.meta.revision} · 追踪号 {area.data.meta.trace_id}</small>
+          </div>}
+          <ObjectTable objects={area.data.objects} onOpen={area.data.meta ? undefined : onOpenObject} />
           {(area.data.expand || []).map(e => (
             <div key={e.relation}>
               <h3 className="h4">顺带展开「{e.relation}」 · {e.objects.length} 个</h3>
-              <ObjectTable objects={e.objects} onOpen={onOpenObject} />
+              <ObjectTable objects={e.objects.map(edge => ({ ...edge.object,
+                properties: { ...edge.object.properties, "关联来源": edge.from } }))}
+                onOpen={area.data.meta ? undefined : onOpenObject} />
             </div>
           ))}
         </>
@@ -798,6 +824,7 @@ function Stage({ area, onOpenObject, onClear }: { area: Stage; onOpenObject: (r:
 
       {area.kind === "view" && (
         <>
+          {area.meta && <p className="muted">外部只读 · {area.meta.complete?"当前结果完整":"仅显示部分结果，请翻页或缩小范围"} · {area.meta.trace_id}</p>}
           {area.view.kind === "card"
             ? <CardGrid objects={area.objects} view={area.view} />
             : area.view.kind === "chart"
@@ -871,12 +898,6 @@ function OpenView({ app, view, onResult }: { app: Application; view: AppView; on
   const { wid, toast } = usePlatform();
   const { run, running } = useAction(async () => {
     if (!wid) return;
-    if (view.query_alias) {
-      const r = await api.runQuery(wid, app.id, view.query_alias);
-      onResult({ kind: "view", view, objects: r.objects });
-      toast(`视图已加载 ${r.objects.length} 个对象`, "ok");
-      return;
-    }
     if (!view.object_type) { toast("这个视图没有绑定数据来源", "err"); return; }
     const objects = await api.find(wid, view.object_type, {});
     onResult({ kind: "view", view, objects });
@@ -885,15 +906,70 @@ function OpenView({ app, view, onResult }: { app: Application; view: AppView; on
   return <Btn size="sm" variant="tint" busy={running} onClick={() => void run()}>打开</Btn>;
 }
 
-function RunQuery({ app, alias, onResult }: { app: Application; alias: string; onResult: (s: Stage) => void }) {
-  const { wid, toast } = usePlatform();
-  const { run, running } = useAction(async () => {
-    if (!wid) return;
-    const r = await api.runQuery(wid, app.id, alias);
-    onResult({ kind: "query", alias, data: r });
-    toast(`查到 ${r.objects.length} 个对象`, "ok");
-  }, [wid, app.id, alias]);
-  return <Btn size="sm" variant="tint" busy={running} onClick={() => void run()}>运行</Btn>;
+function QueryAction({app,alias,view,catalog,onResult,onSaved,onAgent}:{
+  app:Application; alias:string; view?:AppView; catalog:QueryCatalog;
+  onAgent?:(goal:string)=>void; onResult:(stage:Stage)=>void; onSaved:()=>void;
+}) {
+  const {wid,params} = usePlatform();
+  const plan=catalog.plans.find(p=>p.alias===alias && p.app_id===app.id);
+  const [binding,setBinding]=useState(false);
+  const [open,setOpen]=useState(false);
+  const previousRevision=useRef(plan?.revision);
+  useEffect(()=>{
+    if(previousRevision.current!==plan?.revision){
+      previousRevision.current=plan?.revision;
+      setValues({});setCursor(null);setOpen(false);
+    }
+  },[plan?.revision]);
+  useEffect(()=>{if(!view && params.alias===alias && plan?.allowed && plan.inputs.length) setOpen(true);},[params.alias]);
+  const [values,setValues]=useState<Record<string,string>>({});
+  const [cursor,setCursor]=useState<string|number|null>(null);
+  const [error,setError]=useState("");
+  const {run,running}=useAction(async(op:"query"|"explain"|"next")=>{
+    if(!wid) return;
+    setError("");
+    try {
+      const r=await api.runQuery(wid,app.id,alias,{
+        params:plan?parameterValues(plan,values):{},cursor:op==="next"?cursor??undefined:undefined,explain:op==="explain",
+      });
+      setCursor(r.meta?.next_cursor??null);
+      setOpen(false);
+      onResult(view && op!=="explain"?{kind:"view",view,objects:r.objects,meta:r.meta}:{kind:"query",alias,data:r});
+    } catch(e) {
+      setError((e as Error).message);
+      setOpen(true);
+    }
+  },[wid,app.id,alias,view,plan,values,cursor,onResult]);
+  const change=(name:string,value:string)=>{setValues({...values,[name]:value});setCursor(null);setError("");};
+  const agentGoal = () => {
+    const args={app_id:app.id,alias,params:parameterValues(plan!,values)};
+    setOpen(false);
+    onAgent?.("使用 named_query 工具执行以下查询，说明数据来源和结果完整性，并总结异常。工具参数 "+JSON.stringify(args));
+  };
+  return <>
+    {plan&&!view&&<Tag kind={plan.allowed?"ok":"warn"}>{plan.allowed?"外部只读":"未授权"}</Tag>}
+    {(!plan||plan.allowed)&&<Btn size="sm" variant="tint" busy={running} onClick={()=>plan ? setOpen(true):void run("query")}>{view?"打开":plan?"参数查询":"运行"}</Btn>}
+    {cursor!=null&&<Btn size="sm" busy={running} onClick={()=>void run("next")}>下一页</Btn>}
+    {!view&&<Btn size="sm" variant="subtle" onClick={()=>setBinding(true)}>{plan?"管理绑定":"绑定外部数据"}</Btn>}
+    {binding&&<ReadBinding appId={app.id} query={app.queries[alias]} catalog={catalog} onClose={()=>setBinding(false)}
+      onSaved={()=>{setBinding(false);setCursor(null);onSaved();}}/>}
+    {open&&<Drawer title={view?.title||app.queries[alias]?.title||alias} sub={app.name+" / "+alias} onClose={()=>setOpen(false)}
+      footer={<>
+        <Btn busy={running} onClick={()=>void run("query")}>执行查询</Btn>
+        {plan&&<Btn variant="subtle" busy={running} onClick={()=>void run("explain")}>查看计划</Btn>}
+        {plan?.allow_agent&& !view && app.lifecycle!=="published" && <Btn variant="subtle" onClick={()=>{try{agentGoal();}catch(e){setError((e as Error).message);}}}>用于智能体</Btn>}
+      </>}>
+      {plan&&<p className="muted">外部只读 · 绑定 {plan.revision}{plan.window_days ? " · 日期区间最多 "+plan.window_days+" 天，结束日期不含当天":""}</p>}
+      {plan?.inputs.map(i=><Field label={i.name} key={i.name} hint={i.property+" "+({eq:"=",gte:"≥",gt:">",lt:"<",lte:"≤"}[i.op]||i.op)}>
+        {i.type==="boolean"?<Select value={values[i.name]||""} onChange={e=>change(i.name,e.target.value)}>
+          <option value="">请选择</option><option value="true">是</option><option value="false">否</option></Select>:
+          <TextInput type={i.type==="date"?"date":["number","integer"].includes(i.type)?"number":"text"}
+            value={values[i.name]||""} onChange={e=>change(i.name,e.target.value)}/>}
+      </Field>)}
+      {!plan?.inputs.length && <p>使用查询定义中的固定条件。</p>}
+      {error&&<ErrorNote text={error}/>}
+    </Drawer>}
+  </>;
 }
 
 function RunAgent({ app, alias, onResult }: { app: Application; alias: string; onResult: (s: Stage) => void }) {
@@ -1001,7 +1077,8 @@ const VIEW_KINDS: [string, string][] = [
 
 /** 新建 / 编辑视图共用：形态、数据来源、属性与 chart/map 的渲染配置。
  *  属性列表在打开时用 api.ontology(wid) 现取，不依赖全局 store。 */
-function ViewDrawer({ app, queries, mode, view, onClose, onSaved }: {
+function ViewDrawer({ app, queries, mode, view, onClose, onSaved, initialQuery }: {
+  initialQuery:string;
   app: Application; queries: AppQuery[]; mode: "create" | "edit"; view: AppView | null;
   onClose: () => void; onSaved: () => void;
 }) {
@@ -1009,9 +1086,9 @@ function ViewDrawer({ app, queries, mode, view, onClose, onSaved }: {
   const [alias, setAlias] = useState(view?.alias || "");
   const [title, setTitle] = useState(view?.title || "");
   const [kind, setKind] = useState(view?.kind || "table");
-  const [source, setSource] = useState<"object" | "query">(view?.query_alias ? "query" : "object");
+  const [source, setSource] = useState<"object" | "query">(view?.query_alias || initialQuery ? "query" : "object");
   const [objectType, setObjectType] = useState(view?.object_type || "");
-  const [queryAlias, setQueryAlias] = useState(view?.query_alias || queries[0]?.alias || "");
+  const [queryAlias, setQueryAlias] = useState(view?.query_alias || initialQuery || queries[0]?.alias || "");
   const [props, setProps] = useState((view?.properties || []).join("、"));
   const [xField, setXField] = useState(view?.config?.x || "");
   const [yField, setYField] = useState(view?.config?.y || "");
@@ -1215,27 +1292,30 @@ function QueryDrawer({ app, query, onClose, onSaved }: {
   );
 }
 
-function AddQuery({ app, onDone }: { app: Application; onDone: () => void }) {
-  const { wid, toast, objectTypes } = usePlatform();
+function AddQuery({ app, onDone, catalog }: { app: Application; catalog:QueryCatalog; onDone: () => void }) {
+  const { wid, toast, params } = usePlatform();
   const [alias, setAlias] = useState("");
   const [title, setTitle] = useState("");
-  const [objectType, setObjectType] = useState("");
+  const objectTypes=Object.keys(catalog.objects);
+  const [objectType, setObjectType] = useState(params.type || "");
   const [filters, setFilters] = useState<FilterRow[]>([]);
-  const [expands, setExpands] = useState("");
-  const preview = useMemo(() => JSON.stringify(buildFilters(filters)) || "{}", [filters]);
+  const [expands, setExpands] = useState<AppQuery["expand"]>([]);
+  const edges = connections(catalog.relations,objectType);
+  const preview = useMemo(() => JSON.stringify(buildFilters(filters,catalog.objects[objectType]?.properties)) || "{}", [filters,catalog,objectType]);
 
   const { run, running } = useAction(async () => {
     if (!wid) return;
     if (!alias.trim() || !objectType) { toast("查询标识和对象类型都要填", "err"); return; }
+    if (app.queries[alias.trim()]) throw new Error("查询标识已存在，请修改标识或编辑现有查询");
     await api.addQuery(wid, app.id, {
       alias: alias.trim(), title: title.trim(), object_type: objectType,
-      filters: buildFilters(filters),
-      expand: expands.split(/[，,、]/).map(s => s.trim()).filter(Boolean),
+      filters: buildFilters(filters,catalog.objects[objectType]?.properties),
+      expand: expands,
     });
     toast("查询已添加", "ok");
-    setAlias(""); setTitle(""); setFilters([]); setExpands("");
+    setAlias(""); setTitle(""); setFilters([]); setExpands([]);
     onDone();
-  }, [wid, app.id, alias, title, objectType, filters, expands]);
+  }, [wid, app, alias, title, objectType, filters, expands]);
 
   return (
     <form className="add-block" onSubmit={e => { e.preventDefault(); void run(); }}>
@@ -1243,25 +1323,32 @@ function AddQuery({ app, onDone }: { app: Application; onDone: () => void }) {
       <div className="inline-create wrap">
         <TextInput value={alias} placeholder="查询标识 low_balance" aria-label="查询标识" onChange={e => setAlias(e.target.value)} />
         <TextInput value={title} placeholder="显示名 余额不足" aria-label="显示名" onChange={e => setTitle(e.target.value)} />
-        <Select value={objectType} aria-label="对象类型" onChange={e => setObjectType(e.target.value)}>
+        <Select value={objectType} aria-label="对象类型" onChange={e => {setObjectType(e.target.value);setExpands([]);setFilters([]);}}>
           <option value="">选择对象类型</option>
           {(objectTypes || []).map(t => <option key={t} value={t}>{t}</option>)}
         </Select>
-        <TextInput value={expands} placeholder="顺带展开关系（可选）passes" aria-label="展开关系" onChange={e => setExpands(e.target.value)} />
+
         <Btn type="submit" size="sm" busy={running}><Plus size={13} /> 添加查询</Btn>
       </div>
+      {!!edges.length && <Field label="展开关系"><div className="flow-checks">{edges.map(edge=>{
+        const checked=expands.some(e=>e.relation===edge.relation && e.direction===edge.direction);
+        return <label key={edge.relation+edge.direction}><input type="checkbox" checked={checked} onChange={()=>{
+          const rest=expands.filter(e=>e.relation!==edge.relation);
+          setExpands(checked?rest:[...rest,{relation:edge.relation,direction:edge.direction}]);
+        }}/>{edge.relation} {edge.direction==="in"?"←":"→"} {edge.target}</label>;
+      })}</div></Field>}
       <Field label="过滤条件" top hint="不用写 JSON：选属性、选比较方式、填值即可。">
-        <FilterRowEditor rows={filters.length ? filters : [{ prop: "", op: "", value: "" }]} onChange={setFilters} />
+        <FilterRowEditor properties={catalog.objects[objectType]?.properties} rows={filters.length ? filters : [{ prop: "", op: "", value: "" }]} onChange={setFilters} />
         <span className="field-hint">当前条件：{preview}</span>
       </Field>
     </form>
   );
 }
 
-function AddAgent({ app, onDone }: { app: Application; onDone: () => void }) {
+function AddAgent({ app, onDone, initialGoal }: { app: Application; onDone: () => void; initialGoal:string }) {
   const { wid, toast } = usePlatform();
   const [alias, setAlias] = useState("");
-  const [goal, setGoal] = useState("");
+  const [goal, setGoal] = useState(initialGoal);
   const { run, running } = useAction(async () => {
     if (!wid) return;
     if (!alias.trim() || !goal.trim()) { toast("智能体标识和目标都要填", "err"); return; }
@@ -1280,12 +1367,12 @@ function AddAgent({ app, onDone }: { app: Application; onDone: () => void }) {
 }
 
 function AttachCapability({ app, caps, onDone }: { app: Application; caps: Capability[]; onDone: () => void }) {
-  const { wid, toast, go } = usePlatform();
-  const [cid, setCid] = useState("");
+  const { wid, toast, go, params } = usePlatform();
+  const [cid, setCid] = useState(()=>caps.find(c=>c.id===params.cap && c.lifecycle==="published" && !app.capabilities.includes(c.id))?.id || "");
   const options = caps.filter(c => c.lifecycle === "published" && !(app.capabilities || []).includes(c.id));
   const { run, running } = useAction(async () => {
     if (!wid) return;
-    if (!cid) { toast("没有可挂载的已发布能力", "err"); return; }
+    if (!options.some(c=>c.id===cid)) { toast("没有可挂载的已发布能力", "err"); return; }
     await api.attachCapability(wid, app.id, cid);
     toast("能力已挂载到应用", "ok");
     setCid("");

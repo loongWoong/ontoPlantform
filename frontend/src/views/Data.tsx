@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { MappingFields } from "./ReadBinding";
+import { useState } from "react";
 import { ArrowClockwise, PencilSimple, Plugs, PlugsConnected, Table, Trash } from "@phosphor-icons/react";
 import {
   api, assetNames, type DataAsset, type DataSource, type PreviewResult,
@@ -14,7 +15,7 @@ import { ValueView } from "../components/ValueView";
 import { formatLocal } from "../lib/time";
 
 export function DataView() {
-  const { wid, toast, confirm, refreshRuntime, go } = usePlatform();
+  const { wid, toast, confirm, refreshRuntime, go, params } = usePlatform();
   const [preview, setPreview] = useState<DataSource | null>(null);
   const [connectOpen, setConnectOpen] = useState(false);
   const [editSource, setEditSource] = useState<DataSource | null>(null);
@@ -24,8 +25,8 @@ export function DataView() {
   const load = useLoad(async () => {
     if (!wid) return { sources: [] as DataSource[], projections: [] as Projection[] };
     const [sources, projections] = await Promise.all([
-      api.datasources(wid).catch(() => [] as DataSource[]),
-      api.projections(wid).catch(() => [] as Projection[]),
+      api.datasources(wid),
+      api.projections(wid),
     ]);
     return { sources, projections };
   }, [wid]);
@@ -70,14 +71,16 @@ export function DataView() {
     load.reload();
   }, [wid]);
 
-  const { sources, projections } = load.data || { sources: [], projections: [] };
+  const { sources, projections:all } = load.data || { sources: [], projections: [] };
+  const projections = params.type ? all.filter(p=>p.object_mappings.some(m=>m.object_type===params.type)) : all;
+  const importable = sources.filter(s=>importAssets(s).length);
 
   return (
     <>
       <PageHead
         kicker="Data"
         title="数据"
-        desc="外部世界的入口。平台不复制数据，只有映射和显式同步；同步写入的是运行时对象，不是第二份业务库。"
+        desc="选择读取方式。外部查询按需读取源端数据，投影同步将对象与关系写入本体。"
         meta={<>
           <span>数据源 <b>{sources.length}</b></span>
           <span>映射 <b>{projections.length}</b></span>
@@ -93,6 +96,11 @@ export function DataView() {
         </>}
       />
 
+      <div className="flow-context">
+        <b>外部只读</b> {params.type || "已发布对象"} · 通过应用查询绑定数据源和关系
+        <Btn size="sm" onClick={() => go("application",{tab:"queries", ...(params.type ? {type:params.type}: {})})}>配置只读查询</Btn>
+      </div>
+      {load.error && <ErrorNote text={load.error} onRetry={load.reload}/>}
       {load.loading && <Loading />}
 
       <Card title="数据源" sub="连接参数与可用数据表可再编辑；「测试连接」和预览都会真的连一次数据源，不是读界面缓存。"
@@ -113,7 +121,8 @@ export function DataView() {
                     <td className="wrap" title={assetNames(d).join("、")}>{assetNames(d).join("、") || "–"}</td>
                     <td className="nowrap">
                       <div className="pill-row">
-                        <Btn size="sm" variant="subtle" onClick={() => setPreview(d)}>预览</Btn>
+                        {importAssets(d).length>0 && <Btn size="sm" variant="subtle" onClick={() => setPreview(d)}>预览</Btn>}
+                        <Btn size="sm" variant="tint" onClick={()=>go("application",{tab:"queries",source:d.id,...(params.type?{type:params.type}:{})})}>绑定查询</Btn>
                         <Btn size="sm" variant="subtle"
                              aria-label={`编辑数据源 ${d.name}`} title="改名称、连接参数与数据表声明"
                              onClick={() => setEditSource(d)}>
@@ -218,7 +227,7 @@ export function DataView() {
             </TableWrap>
           </>
         )}
-        {!!sources.length && <CreateProjection sources={sources} onDone={load.reload} />}
+        {!!importable.length && <CreateProjection sources={importable} onDone={load.reload} />}
       </Card>
 
       <div className="bento gap-top">
@@ -226,7 +235,7 @@ export function DataView() {
           <Card title="数据不会凭空出现" sub="同步是显式动作；成功与否以运行状态和计数为准，不靠界面推断。">
             <p className="muted">源数据先按映射编译成对象写入指令，再交给运行时；身份冲突、属性类型不匹配会在写入前被拒绝。</p>
             <div className="btn-row">
-              <Btn size="sm" variant="subtle" onClick={() => go("state")}>去对象实例核对</Btn>
+              <Btn size="sm" variant="subtle" onClick={() => go("state",params.type?{type:params.type}:{})}>去对象实例核对</Btn>
               <Btn size="sm" variant="subtle" onClick={() => go("operations", { tab: "health" })}>跑结构校验</Btn>
             </div>
           </Card>
@@ -259,11 +268,15 @@ export function DataView() {
   );
 }
 
+function importAssets(d:DataSource) {
+  return assetList(d).filter(a=>d.kind==="static" || (d.kind==="sqlite" && a.config?.query) ||
+    (d.kind==="rest" && a.config?.protocol!=="scan-v1")).map(a=>a.name);
+}
 const PREVIEW_LIMIT = 20;
 
 function PreviewDrawer({ source, onClose }: { source: DataSource; onClose: () => void }) {
   const { wid, toast } = usePlatform();
-  const names = assetNames(source);
+  const names = importAssets(source);
   const { run: testConn, running: testing } = useAction(async () => {
     if (!wid) return;
     const res = await api.testSource(wid, source.id);
@@ -336,19 +349,30 @@ function ConnectDrawer({ onClose, onDone }: { onClose: () => void; onDone: () =>
   const [kind, setKind] = useState("static");
   const [config, setConfig] = useState("");
   const [assets, setAssets] = useState("");
+  const [connection,setConnection]=useState("");
+  const [asset,setAsset]=useState("");
+  const [table,setTable]=useState("");
+  const [advanced,setAdvanced]=useState(false);
+  const field=kind==="sqlite"?"path":kind==="rest"?"base_url":"profile";
+  const guided=kind!=="static"&&!advanced;
 
   const { run, running } = useAction(async () => {
     if (!wid) return;
     if (!name.trim()) { toast("请填写数据源名称", "err"); return; }
     let cfg: Record<string, unknown> = {};
     let ast: unknown[] = [];
-    try { cfg = config.trim() ? JSON.parse(config) : {}; } catch { toast("连接参数不是合法 JSON", "err"); return; }
-    try { ast = assets.trim() ? JSON.parse(assets) : []; } catch { toast("数据表声明不是合法 JSON", "err"); return; }
+    try { cfg = !guided && config.trim() ? JSON.parse(config) : {}; } catch { toast("连接参数不是合法 JSON", "err"); return; }
+    try { ast = !guided && assets.trim() ? JSON.parse(assets) : []; } catch { toast("数据表声明不是合法 JSON", "err"); return; }
     if (!Array.isArray(ast)) { toast("数据表声明要是 JSON 数组", "err"); return; }
+    if (guided) {
+      if (!connection.trim() || !asset.trim() || !table.trim()) throw new Error("请补全连接、资产名和表或接口路径");
+      cfg={[field]:connection.trim()};
+      ast=[{name:asset.trim(),config:kind==="rest"?{path:table.trim(),protocol:"scan-v1"}:{table:table.trim()}}];
+    }
     await api.connectSource(wid, { name: name.trim(), kind, config: cfg, assets: ast });
     toast(`数据源「${name.trim()}」已连接`, "ok");
     onDone();
-  }, [wid, name, kind, config, assets]);
+  }, [wid, name, kind, config, assets, guided, connection,asset,table]);
 
   return (
     <Drawer title="连接新数据源" onClose={onClose}
@@ -360,16 +384,26 @@ function ConnectDrawer({ onClose, onDone }: { onClose: () => void; onDone: () =>
         <TextInput value={name} placeholder="车辆主数据" onChange={e => setName(e.target.value)} />
       </Field>
       <Field label="来源类型">
-        <Select value={kind} onChange={e => setKind(e.target.value)}>
+        <Select value={kind} onChange={e => {setKind(e.target.value);setConnection("");setConfig("");setAssets("");setAdvanced(false);}}>
           <option value="static">静态样例（演示 / 测试）</option>
           <option value="sqlite">数据库文件</option>
           <option value="rest">接口</option>
+          <option value="mysql">MySQL · 只读</option>
+          <option value="trino">Trino · 只读</option>
+          <option value="elasticsearch">Elasticsearch · 只读</option>
         </Select>
       </Field>
+      {kind!=="static" && <label className="flow-label"><input type="checkbox" checked={advanced} onChange={e=>setAdvanced(e.target.checked)}/>高级配置（多资产或投影导入）</label>}
+      {guided ? <>
+        <Field label={kind==="sqlite"?"数据库路径":kind==="rest"?"服务地址":"服务端只读配置名"}><TextInput value={connection} onChange={e=>setConnection(e.target.value)}/></Field>
+        <Field label="资产名"><TextInput value={asset} onChange={e=>setAsset(e.target.value)}/></Field>
+        <Field label={kind==="rest"?"接口路径（scan-v1）":"源表、视图或索引"}><TextInput value={table} onChange={e=>setTable(e.target.value)}/></Field>
+      </> : <>
       <JsonField label="连接参数" value={config} onChange={setConfig} rows={3}
-                 hint={kind === "sqlite" ? '例如 {"path": "data.db"}；接口用 {"base_url": "https://…"}' : "静态样例可留空。"} />
+                 hint={kind === "static" ? "静态样例可留空。" : kind === "sqlite" ? '{"path":"data.db"}' :
+                   kind === "rest" ? '{"base_url":"https://…"}' : '使用服务端配置 {"profile":"只读连接名"}'} />
       <JsonField label="数据表声明" value={assets} onChange={setAssets} rows={8}
-                 hint='每个数据表：{"name": "vehicles", "config": {"rows": [{"vid": "V001"}]}}。数据库用 {"query": "SELECT …"}；接口用 {"path": "/x"}。' />
+                 hint='每个数据表：{"name": "vehicles", "config": {"rows": [{"vid": "V001"}]}}。只读绑定用 {"table":"表名或索引"}；投影用 {"query":"SELECT …"}；只读接口用 {"path":"/x","protocol":"scan-v1"}。' />
       <Collapsible label="插入一份可直接跑的静态样例">
         <Btn size="sm" variant="subtle" onClick={() => {
           setAssets(JSON.stringify([
@@ -377,55 +411,100 @@ function ConnectDrawer({ onClose, onDone }: { onClose: () => void; onDone: () =>
             { name: "stations", config: { rows: [{ sid: "ST001", code: "济南西", status: "congested" }] } },
           ], null, 2));
         }}>插入样例</Btn>
-      </Collapsible>
+      </Collapsible></>}
     </Drawer>
   );
 }
 
+type ProjectionBody=Pick<Projection,"object_mappings"|"relation_mappings">;
+
+function initialMappings(type:string) {
+  return JSON.stringify({object_mappings:[{object_type:type,asset:"",id_field:"id",fields:[]}],relation_mappings:[]},null,2);
+}
+
+function readMappings(text:string):ProjectionBody {
+  const parsed=JSON.parse(text);
+  const objects=Array.isArray(parsed)?parsed:parsed?.object_mappings;
+  const relations=parsed?.relation_mappings??[];
+  if (!Array.isArray(objects)||!Array.isArray(relations)||objects.some(m=>!m||!Array.isArray(m.fields)||m.fields.some((f:unknown)=>!f||typeof f!=="object"))||relations.some(r=>!r||typeof r!=="object"))
+    throw new Error("请检查对象、字段和关系映射数组");
+  return {object_mappings:objects,relation_mappings:relations};
+}
+
+function ProjectionBuilder({source,text,change}:{source?:DataSource;text:string;change:(text:string)=>void}) {
+  const {wid}=usePlatform();
+  const catalog=useLoad(()=>api.queryCatalog(wid!),[wid]);
+  const [raw,setRaw]=useState(false);
+  let body:ProjectionBody|null=null;
+  try {body=readMappings(text);} catch { /* keep invalid input editable */ }
+  const assets=source?importAssets(source):[];
+  const objects=body?.object_mappings||[],relations=body?.relation_mappings||[];
+  const write=(maps=objects,links=relations)=>change(JSON.stringify({object_mappings:maps,relation_mappings:links},null,2));
+  const schema=catalog.data;
+  return <div className="designer">
+    <div className="flow-heading">
+      <strong>对象 {objects.length} · 关系 {relations.length}</strong>
+      <Btn size="sm" variant="subtle" disabled={!body} onClick={()=>setRaw(!raw)}>{raw?"返回表单":"高级 JSON"}</Btn>
+    </div>
+    {raw||!body?<JsonField label="映射内容" value={text} onChange={change} rows={16}/>:
+      !source?<ErrorNote text="原数据源不可用"/>:
+      !schema?catalog.error?<ErrorNote text={catalog.error} onRetry={catalog.reload}/>:<Loading/>:<>
+      {!Object.keys(schema.objects).length&&<ErrorNote text="请先发布本体，再配置投影"/>}
+      {objects.map((m,i)=>{
+        const update=(patch:Partial<typeof m>)=>write(objects.map((other,n)=>i===n?{...m,...patch}:other));
+        return <section key={i} className="mapping-block">
+          <div className="flow-heading"><strong>对象映射 {i+1}</strong>
+            <Btn variant="link" size="sm" onClick={()=>write(objects.filter((_,n)=>n!==i))}>移除对象映射</Btn></div>
+          <Field label="目标对象"><Select value={m.object_type} onChange={e=>update({object_type:e.target.value,fields:[],id_field:schema.objects[e.target.value]?.identity?.[0]||"id"})}>
+            <option value="">请选择对象</option>{Object.keys(schema.objects).map(t=><option key={t}>{t}</option>)}</Select></Field>
+          {schema.objects[m.object_type]&&<MappingFields value={{...m,source_id:source.id}} fixed
+            sources={[{...source,assets:assetList(source).filter(a=>assets.includes(a.name))}]}
+            onChange={({source_id,...map})=>update(map)} obj={schema.objects[m.object_type]}/>}
+        </section>;
+      })}
+      {relations.map((r,i)=>{
+        const rel=schema.relations[r.relation];
+        const update=(patch:Partial<typeof r>)=>write(objects,relations.map((old,n)=>n===i?{...r,...patch}:old));
+        return <section key={i} className="mapping-block">
+          <div className="flow-heading"><strong>关系映射 {i+1}</strong>
+            <Btn variant="link" size="sm" onClick={()=>write(objects,relations.filter((_,n)=>n!==i))}>移除关系映射</Btn></div>
+          <div className="flow-grid">
+            <Field label="本体关系"><Select value={r.relation} onChange={e=>update({relation:e.target.value,source_field:"",target_field:""})}>
+              <option value="">选择关系</option>{Object.entries(schema.relations).map(([k,v])=><option key={k} value={k}>{k} · {v.source} → {v.target}</option>)}
+            </Select></Field>
+            <Field label="关系数据表"><Select value={r.asset} onChange={e=>update({asset:e.target.value})}>
+              <option value="">选择数据表</option>{assets.map(k=><option key={k}>{k}</option>)}</Select></Field>
+            <Field label={(rel?.source||"源对象")+" 主键字段"}><TextInput value={r.source_field} onChange={e=>update({source_field:e.target.value})}/></Field>
+            <Field label={(rel?.target||"目标对象")+" 主键字段"}><TextInput value={r.target_field} onChange={e=>update({target_field:e.target.value})}/></Field>
+          </div>
+          <p className="muted small">两个字段均取自关系数据表，值必须能匹配两端对象的标识。</p>
+        </section>;
+      })}
+      <div className="btn-row flat">
+        <Btn variant="subtle" onClick={()=>write([...objects,{object_type:"",id_field:"id",asset:"",fields:[]}])}>添加对象映射</Btn>
+        <Btn variant="subtle" disabled={!Object.keys(schema.relations).length} onClick={()=>write(objects,[...relations,{relation:"",source_field:"",target_field:"",asset:""}])}>添加关系映射</Btn>
+      </div>
+    </>}
+  </div>;
+}
+
 function CreateProjection({ sources, onDone }: { sources: DataSource[]; onDone: () => void }) {
-  const { wid, toast } = usePlatform();
+  const { wid, toast, params } = usePlatform();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [dsId, setDsId] = useState(sources[0]?.id || "");
-  const [mappings, setMappings] = useState("");
-  const obj = useLoad(() => (wid ? api.ontology(wid).catch(() => null) : Promise.resolve(null)), [wid]);
-
-  const skeleton = useMemo(() => {
-    const ds = sources.find(s => s.id === dsId);
-    const assets = ds ? assetNames(ds) : [];
-    const objTypes = Object.keys(obj.data?.objects || {});
-    const rels = Object.keys(obj.data?.relations || {});
-    const tmpl: Record<string, unknown> = { object_mappings: [], relation_mappings: [] };
-    if (assets[0]) {
-      const t = objTypes[0] || "对象类型";
-      const firstProp = Object.keys(obj.data?.objects?.[t]?.properties || {})[0] || "属性名";
-      tmpl.object_mappings = [{
-        asset: assets[0], object_type: t, id_field: "源数据里当主键的字段",
-        filter: {},
-        fields: [{ source_field: "源字段名", property: firstProp }],
-      }];
-    }
-    if (assets[1] && rels[0]) {
-      tmpl.relation_mappings = [{
-        asset: assets[1], relation: rels[0],
-        source_field: "源对象主键字段", target_field: "目标对象主键字段",
-      }];
-    }
-    return JSON.stringify(tmpl, null, 2);
-  }, [sources, dsId, obj.data]);
-
+  const [mappings,setMappings]=useState(()=>initialMappings(params.type||""));
   const { run, running } = useAction(async () => {
     if (!wid) return;
     if (!name.trim() || !dsId) { toast("名称和数据源都要选", "err"); return; }
-    let parsed: Record<string, unknown>;
-    try { parsed = mappings.trim() ? JSON.parse(mappings) : {}; } catch { toast("映射不是合法 JSON", "err"); return; }
-    const object_mappings = Array.isArray(parsed) ? parsed : (parsed.object_mappings || []);
-    const relation_mappings = Array.isArray(parsed) ? [] : (parsed.relation_mappings || []);
-    await api.createProjection(wid, { name: name.trim(), datasource_id: dsId, object_mappings, relation_mappings });
+    const body=readMappings(mappings);
+    if (body.object_mappings.some(m=>!m.asset || !m.id_field || !m.object_type)) throw new Error("请补全对象映射");
+    if (body.relation_mappings.some(r=>!r.relation || !r.source_field || !r.target_field || !r.asset)) throw new Error("请补全关系映射");
+    await api.createProjection(wid,{name:name.trim(),datasource_id:dsId,...body});
     toast(`映射「${name.trim()}」已创建，点「立即同步」写入业务世界`, "ok");
-    setName(""); setMappings(""); setOpen(false);
+    setName(""); setMappings(initialMappings(params.type||"")); setOpen(false);
     onDone();
-  }, [wid, name, dsId, mappings]);
+  }, [wid, name, dsId, mappings,params.type]);
 
   return (
     <>
@@ -443,16 +522,11 @@ function CreateProjection({ sources, onDone }: { sources: DataSource[]; onDone: 
                 </>}>
           <Field label="名称"><TextInput value={name} placeholder="车辆与通行映射" onChange={e => setName(e.target.value)} /></Field>
           <Field label="数据源">
-            <Select value={dsId} onChange={e => setDsId(e.target.value)}>
+            <Select value={dsId} onChange={e => {setDsId(e.target.value);setMappings(initialMappings(params.type||""));}}>
               {sources.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
             </Select>
           </Field>
-          <JsonField label="映射内容" value={mappings} onChange={setMappings} rows={14} required
-                     hint='对象映射：{"asset","object_type","id_field","fields":[{"source_field","property"}]}；关系映射：{"asset","relation","source_field","target_field"}。' />
-          <div className="btn-row">
-            <Btn size="sm" variant="subtle" onClick={() => setMappings(skeleton)}>按当前选择生成骨架</Btn>
-            <span className="muted small">骨架会带入所选数据源的表名与本体里的对象、属性名，改字段名即可。</span>
-          </div>
+          <ProjectionBuilder source={sources.find(s=>s.id===dsId)} text={mappings} change={setMappings}/>
         </Drawer>
       )}
     </>
@@ -561,9 +635,9 @@ function SourceEditDrawer({ wid, source, onClose, onSaved }: {
                    ? '例如 {"path": "data.db"}，保存时会真的打开一次文件。'
                    : source.kind === "rest"
                      ? '例如 {"base_url": "https://…", "headers": {}, "timeout": 30}，保存时会真的请求一次。'
-                     : "静态样例可留空 {}。"} />
+                      : source.kind === "static" ? "静态样例可留空 {}。" : '使用服务端配置 {"profile":"只读连接名"}'} />
       <JsonField label="数据表声明" value={assets} onChange={setAssets} rows={12}
-                 hint='数组形式，与「连接数据源」时一致：{"name": "vehicles", "config": {"rows": [...]}}。数据库用 {"query": "SELECT …"}；接口用 {"path": "/x"}。' />
+                 hint='数组形式，与「连接数据源」时一致：{"name": "vehicles", "config": {"rows": [...]}}。只读绑定用 {"table":"表名或索引"}；投影用 {"query":"SELECT …"}；只读接口用 {"path":"/x","protocol":"scan-v1"}。' />
       {removed.length > 0 && (
         <p className="muted small">
           这次会删掉数据表声明：{removed.join("、")}。仍被映射引用时服务端会拒绝，并指出是哪个映射在用；
@@ -631,7 +705,7 @@ function ProjectionEditDrawer({ wid, projection, sources, onClose, onSaved }: {
       <Field label="写入模式" hint="additive 只拥有自己写入的对象；authoritative 还会把映射类型下、源里没有对应行的运行时对象当成孤儿。不确定就留 additive。">
         <Select value={mode} onChange={e => setMode(e.target.value)} disabled={running}>
           {mode !== "additive" && mode !== "authoritative" && <option value={mode}>{mode}（当前值）</option>}
-          <option value="additive">additive（只增不改，安全）</option>
+          <option value="additive">additive（增量写入）</option>
           <option value="authoritative">authoritative（以源为准，谨慎）</option>
         </Select>
       </Field>
@@ -639,8 +713,7 @@ function ProjectionEditDrawer({ wid, projection, sources, onClose, onSaved }: {
         <TextInput value={rowLimit} inputMode="numeric" placeholder="0"
                    onChange={e => setRowLimit(e.target.value)} disabled={running} />
       </Field>
-      <JsonField label="映射内容（对象 + 关系）" value={mappings} onChange={setMappings} rows={16} required
-                 hint='一个 JSON：{"object_mappings":[{"asset","object_type","id_field","fields":[{"source_field","property"}]}],"relation_mappings":[{"asset","relation","source_field","target_field"}]}。与新建映射的格式一致。' />
+      <ProjectionBuilder source={sources.find(s=>s.id===projection.datasource_id)} text={mappings} change={setMappings}/>
       <div className={"banner " + (mode === "authoritative" ? "warn" : "info")}>
         改映射不会回滚已经同步进运行时的对象；下一次「立即同步」才按新映射写入。
         {mode === "authoritative" && " 当前是 authoritative：源里查不到的映射对象会被当作孤儿处理，确认之后再同步。"}

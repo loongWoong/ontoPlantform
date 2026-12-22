@@ -27,6 +27,8 @@
 
 ## 目录
 
+[本体对象设计与实例验证](docs/ontology-designer.md) · [Zero-ETL 只读查询与高速清分样例](docs/analysis/zero-etl-usage.md) · [集成设计](docs/analysis/zero-etl-integration.md)
+
 | 快速了解 | 工程深入 |
 | :--- | :--- |
 | [界面速览](#界面速览) · [核心功能](#核心功能)<br />[快速开始](#快速开始) | [架构](#架构) · [控制台](#控制台)<br />[智能视图](#智能视图) · [AI 视图](#ai-视图) |
@@ -266,7 +268,7 @@ POST /api/workspaces/{wid}/smart-ui/actions/{actionId}
 
 </details>
 
-运行时源码在 `../vibe-可视化engine/runtime-web`。构建需要 Node，并把产物直接写进平台包；引擎源码默认从同级目录解析，也可用 `ONTO_UI_ENGINE_SRC` 指向 `vibe-可视化engine/engine/src`：
+平台已内置确定性编译器和浏览器运行时产物。正常启动无需配置环境变量。服务端优先使用 `ONTO_UI_ENGINE_SRC` 指向的源码或同级 `vibe-可视化engine/engine/src`，两者均不存在时使用内置实现。切换引擎后需重启 API。仅重新构建浏览器运行时时需要 Node 和外部运行时源码。
 
 ```bash
 npm --prefix ../vibe-可视化engine/runtime-web install

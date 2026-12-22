@@ -36,12 +36,12 @@ def _source_watermark(rows_by_asset: dict[str, list[dict]]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
 
 
-def _source_connector(kind: str, config: dict):
+def _source_connector(kind: str, config: dict, workspace_id):
     """Build a connector for ``kind``/``config``, mapping bad input to 400."""
     from ..infrastructure.datasource.registry import connector_for
 
     try:
-        return connector_for(kind, dict(config or {}))
+        return connector_for(kind, dict(config or {}), workspace_id)
     except ValidationError:
         raise
     except Exception as exc:  # connector configs raise ValueError from __init__
@@ -96,7 +96,7 @@ class ConnectDataSource:
         from ..infrastructure.datasource.registry import connector_for
 
         try:  # unknown kinds are rejected by the connector registry
-            connector_for(kind, dict(config or {}))
+            connector_for(kind, dict(config or {}), workspace_id)
         except ValidationError as exc:
             raise ValidationError(str(exc)) from exc
         source = DataSource(
@@ -114,7 +114,7 @@ class ConnectDataSource:
             from ..infrastructure.datasource.registry import connector_for
 
             try:
-                connector_for(kind, source.config).test()
+                connector_for(kind, source.config, workspace_id).test()
             except Exception as exc:
                 raise ConnectorError(f"datasource connection failed: {exc}") from exc
         self._ctx.save("datasource", source.to_dict())
@@ -182,7 +182,7 @@ class UpdateDataSource:
                     f"cannot remove datasource assets {removed}: still used by "
                     f"projections {used_by}; update or delete those projections "
                     "first")
-        connector = _source_connector(source.kind, source.config)
+        connector = _source_connector(source.kind, source.config, workspace_id)
         if test_connection:
             _assert_connection(connector)
         self._ctx.save("datasource", source.to_dict())
@@ -203,7 +203,7 @@ class TestDataSource:
         self._ctx.require(actor, workspace_id, "editor")
         source = DataSource.from_dict(
             self._ctx.must_get("datasource", workspace_id, source_id))
-        _assert_connection(_source_connector(source.kind, source.config))
+        _assert_connection(_source_connector(source.kind, source.config, workspace_id))
         return {"ok": True, "kind": source.kind, "tested_at": self._ctx.clock()}
 
 
@@ -232,7 +232,7 @@ class PreviewDataSource:
         except (TypeError, ValueError) as exc:
             raise ValidationError("preview limit must be an integer") from exc
         limit_value = max(1, min(100, limit_value))
-        connector = _source_connector(source.kind, source.config)
+        connector = _source_connector(source.kind, source.config, workspace_id)
         try:
             rows = connector.fetch(asset.config)
         except Exception as exc:
@@ -443,7 +443,7 @@ class RunProjection:
 
         from ..infrastructure.datasource.registry import connector_for
 
-        connector = connector_for(source.kind, source.config)
+        connector = connector_for(source.kind, source.config, workspace_id)
         rows_by_asset: dict[str, list[dict]] = {}
         for asset_name in {
             *(m.asset for m in projection.object_mappings),

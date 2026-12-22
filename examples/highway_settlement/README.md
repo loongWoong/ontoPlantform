@@ -6,6 +6,8 @@
 > 与 `examples/toll`（收费站通行/收费）不同，本样例聚焦 **清分（把通行费按
 > 里程×费率拆给路段所属运营单位）** 与 **结算（按运营单位汇总结算单）**。
 
+另见 [Zero-ETL 双源实时查询](../../docs/analysis/zero-etl-usage.md)，直接运行 `python examples/highway_settlement/zero_etl.py`。
+
 ## 快速开始
 
 ```bash

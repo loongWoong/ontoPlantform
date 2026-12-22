@@ -1,26 +1,12 @@
-/** 本体编辑抽屉（第二步 A）。
- *
- *  后端 POST /ontology/objects 与 /ontology/relations 是「整对象覆盖」语义：
- *  没传的字段会被写成缺省值（identity 清空、category 变 object、state_machine 变空）。
- *  所以每个抽屉都把用户没有在编辑的字段原样回传，避免「只改一句说明，身份键就丢了」。
- *
- *  属性用 JSON 数组编辑，required/enum/minimum 等 facet 原样往返；删属性只是少提交一项，
- *  仍被 identity、术语、投影映射或应用过滤引用的删除由服务端拒绝，原因直接显示在抽屉里，
- *  不做前端猜测，也不静默吞掉。
- */
+/** 本体信息、关系与术语编辑。对象约束在 TypeDesigner 中维护。 */
 import { useState } from "react";
 import {
-  api, type ObjectTypeSpec, type Ontology, type PropertySpec,
+  api, type Ontology,
   type RelationSpec, type VocabTerm,
 } from "../api";
 import { useAction, usePlatform } from "../store";
-import { Btn, Drawer, ErrorNote, Field, JsonField, Select, TextInput } from "../ui";
+import { Btn, Drawer, ErrorNote, Field, Select, TextInput } from "../ui";
 
-const CATEGORIES: [string, string][] = [
-  ["object", "普通对象"],
-  ["event", "事件（已经发生过的事）"],
-  ["value", "值对象（不可变）"],
-];
 const CARDINALITIES: [string, string][] = [
   ["one-to-one", "一对一"],
   ["one-to-many", "一对多"],
@@ -63,35 +49,6 @@ function useSave(task: () => Promise<string>, deps: unknown[]) {
   }, deps);
   return { run, running, error };
 }
-
-function parseProperties(text: string): PropertySpec[] {
-  let data: unknown;
-  try {
-    data = JSON.parse(text);
-  } catch (e) {
-    throw new Error(`属性 JSON 语法错误：${(e as Error).message}`);
-  }
-  if (!Array.isArray(data)) {
-    throw new Error('属性必须是数组，例如 [{"name":"plate","type":"string"}]');
-  }
-  const seen = new Set<string>();
-  return data.map((raw, i) => {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-      throw new Error(`第 ${i + 1} 个属性不是对象`);
-    }
-    const item = raw as Record<string, unknown>;
-    const name = typeof item.name === "string" ? item.name.trim() : "";
-    if (!name) throw new Error(`第 ${i + 1} 个属性缺少 name`);
-    if (typeof item.type !== "string" || !item.type.trim()) {
-      throw new Error(`属性「${name}」缺少 type`);
-    }
-    if (seen.has(name)) throw new Error(`属性「${name}」重复了`);
-    seen.add(name);
-    return { ...item, name, type: item.type.trim() } as PropertySpec;
-  });
-}
-
-/* ------------------------------------------------------------------ 元信息 */
 
 export function MetaEditDrawer({ wid, ont, onClose, onSaved }: {
   wid: string; ont: Ontology; onClose: () => void; onSaved: () => void;
@@ -137,77 +94,6 @@ export function MetaEditDrawer({ wid, ont, onClose, onSaved }: {
 }
 
 /* ------------------------------------------------------------------ 对象 */
-
-export function ObjectEditDrawer({ wid, name, spec, onClose, onSaved }: {
-  wid: string; name: string; spec: ObjectTypeSpec; onClose: () => void; onSaved: () => void;
-}) {
-  const [desc, setDesc] = useState(spec.description || "");
-  const [identity, setIdentity] = useState((spec.identity || []).join("，"));
-  const [category, setCategory] = useState(spec.category || "object");
-  const [propsText, setPropsText] = useState(() =>
-    JSON.stringify(Object.values(spec.properties || {}), null, 2));
-
-  // 实时提示"这次会删掉哪些属性"，让用户在点保存前就知道代价。
-  const removed = (() => {
-    let next: PropertySpec[];
-    try { next = parseProperties(propsText); } catch { return []; }
-    const kept = new Set(next.map(p => p.name));
-    return Object.keys(spec.properties || {}).filter(n => !kept.has(n));
-  })();
-
-  const { run, running, error } = useSave(async () => {
-    const properties = parseProperties(propsText);
-    await api.addObject(wid, {
-      name,
-      description: desc.trim(),
-      properties,
-      identity: splitList(identity),
-      category,
-      // 状态机不在这个抽屉里编辑，但整对象覆盖必须原样回传，否则会被后端清空。
-      state_machine: spec.state_machine ?? null,
-    });
-    onSaved();
-    return `对象「${name}」已更新（属性 ${properties.length} 个）`;
-  }, [wid, name, desc, identity, category, propsText, spec]);
-
-  return (
-    <Drawer title={`编辑对象 · ${name}`} sub="对象名不可改；删属性只是少提交一项，被引用时服务端会拒绝。"
-            onClose={onClose} wide
-            footer={<div className="btn-row flat">
-              <Btn busy={running} onClick={() => void run()}>保存更正</Btn>
-              <Btn variant="subtle" disabled={running} onClick={onClose}>取消</Btn>
-            </div>}>
-      {error && <ErrorNote text={error} />}
-      <Field label="对象名（不可改）">
-        <TextInput value={name} disabled />
-      </Field>
-      <Field label="业务含义" hint="一句话说明这个对象在业务里指什么。">
-        <TextInput value={desc} placeholder="车辆" onChange={e => setDesc(e.target.value)} disabled={running} />
-      </Field>
-      <Field label="身份键" hint="逗号分隔的属性名，用来判断两条记录是不是同一实体，例如 plate。留空表示由后端按缺省 id 派生。">
-        <TextInput value={identity} placeholder="plate" onChange={e => setIdentity(e.target.value)} disabled={running} />
-      </Field>
-      <Field label="元语义" hint="普通对象 / 事件 / 值对象；改动影响之后的投影同步与问答口径。">
-        <Select value={category} onChange={e => setCategory(e.target.value)} disabled={running}>
-          {optionsWith(CATEGORIES, category).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </Select>
-      </Field>
-      <JsonField label="属性数组（完整提交）" value={propsText} onChange={setPropsText} rows={15} required
-                 hint='每一项至少要有 name 与 type；required/enum/minimum/unique/unit/temporal 等 facet 原样保留。删属性=从数组里去掉一项。' />
-      {removed.length > 0 && (
-        <p className="muted small">
-          这次会删除属性：{removed.join("、")}。仍被身份键、术语、投影映射或应用过滤引用的属性，
-          服务端会拒绝并在这里说明原因；运行时里已有的数据不会被改写。
-        </p>
-      )}
-      {spec.state_machine && (
-        <p className="muted small">这个对象声明了状态机；本抽屉不改它，保存时原样提交。</p>
-      )}
-    </Drawer>
-  );
-}
-
-/* ------------------------------------------------------------------ 关系 */
 
 export function RelationEditDrawer({ wid, name, spec, onClose, onSaved }: {
   wid: string; name: string; spec: RelationSpec; onClose: () => void; onSaved: () => void;

@@ -1,0 +1,46 @@
+.object-space {display:grid;grid-template-columns:minmax(180px,23%) minmax(0,1fr);border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--surface);margin-bottom:22px}
+.object-space aside {background:var(--surface-2);border-right:1px solid var(--line);padding:18px;min-width:0}
+.object-space header,.object-space footer,.object-list button,.flow-heading {display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.object-space header {margin-bottom:14px}
+.object-space small,.object-space aside header span,.object-space code {color:var(--muted);font:12px var(--mono)}
+.object-space h2 {font-size:22px;margin:5px 0;overflow-wrap:anywhere}
+.object-space article {padding:24px 28px;min-width:0}
+.object-list {max-height:460px;overflow:auto;margin-top:14px}
+.object-list button {width:100%;text-align:left;padding:12px 10px;border:0;border-radius:7px;background:none;color:var(--ink);cursor:pointer;font:inherit;flex-wrap:nowrap}
+.object-list button span {min-width:0;overflow-wrap:anywhere}
+.object-list button small {display:block;margin-top:3px}
+.object-list button:hover,.object-line div button:hover {background:var(--sunken)}
+.object-list button[aria-pressed=true] {background:#e1ede9;color:#175346;font-weight:600}
+.object-props,.object-line div {display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0}
+.object-props {margin-bottom:20px}
+.object-props>span,.object-line div button {background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font-size:12px;overflow-wrap:anywhere;max-width:100%}
+.object-line {display:grid;grid-template-columns:78px minmax(0,1fr) auto;align-items:center;gap:12px;border-top:1px solid var(--line);padding:14px 0;font-size:13px}
+.object-line b {display:flex;align-items:center;gap:9px}
+.object-line b svg {color:#226955;font-size:17px}
+.object-line div button {cursor:pointer;color:var(--blue-ink);background:var(--surface)}
+.object-line div span {color:var(--muted)}
+.object-space footer {padding-top:18px;border-top:1px solid var(--line)}
+.flow-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.flow-grid>* {min-width:0}
+.flow-section {display:grid;gap:12px;padding:15px 0;border-bottom:1px solid var(--line)}
+.flow-section h3 {font-size:15px;margin:0}
+.flow-label {display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px}
+.flow-checks {display:flex;flex-wrap:wrap;gap:12px}
+.flow-checks label {display:inline-flex;align-items:center;gap:6px;overflow-wrap:anywhere;font-size:13px;cursor:pointer}
+.flow-checks input {accent-color:#226955}
+.flow-context {display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;color:var(--muted);font-size:13px}
+.flow-selected {background:var(--green-bg)}
+@media(max-width:900px){.object-space{grid-template-columns:1fr}.object-space aside{border:0;border-bottom:1px solid var(--line)}.object-list{display:flex;gap:6px}.object-list button{min-width:145px;width:auto}.object-space article{padding:18px}}
+@media(max-width:600px){.object-line{grid-template-columns:1fr auto}.object-line div{grid-column:1/-1;grid-row:2}.flow-grid{grid-template-columns:1fr}.object-space footer>*{width:100%}}
+.content > .flow-root {animation:none}
+.object-space .object-list button,.object-space .object-line div button {height:auto;white-space:normal;line-height:1.45}
+.object-space .object-list button {min-height:54px}
+.flow-label input[type=checkbox],.flow-checks input[type=checkbox] {width:16px;height:16px;padding:0;flex:none;accent-color:#20614d}
+.flow-label select {width:auto;max-width:100%;flex:1}
+.flow-root .drawer-foot {flex-wrap:wrap}
+.flow-root .drawer .flow-section {margin-bottom:12px}
+.flow-root .drawer .flow-grid .field {margin:0}
+.flow-root .drawer .flow-grid .field-ctl {min-width:0}
+.flow-root .drawer .flow-grid .field {display:flex;align-items:stretch;flex-direction:column;gap:6px}
+.flow-root .drawer .flow-grid .field>label {text-align:left}
+.flow-context strong {color:var(--ink)}

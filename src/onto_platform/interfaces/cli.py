@@ -128,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     data = p.add_subparsers(dest="subcommand", required=True)
     src = data.add_parser("add-source")
     src.add_argument("name")
-    src.add_argument("--kind", default="static", choices=["static", "sqlite", "rest"])
+    src.add_argument("--kind", default="static", choices=["static", "sqlite", "rest", "mysql", "trino", "elasticsearch"])
     src.add_argument("--config", default="{}", help="JSON config")
     src.add_argument("--asset", action="append", dest="assets",
                      help="name=@rows.json (static) or name=query.sql path")
@@ -179,11 +179,19 @@ def build_parser() -> argparse.ArgumentParser:
     app_query.add_argument("alias")
     app_query.add_argument("--object-type", required=True)
     app_query.add_argument("--filter", action="append", dest="filters")
+    app_query.add_argument("--expand", action="append", help="relation=out or relation=in")
     app_pub = app.add_parser("publish")
     app_pub.add_argument("app_id")
     app_run = app.add_parser("run-query")
     app_run.add_argument("app_id")
     app_run.add_argument("alias")
+    app_run.add_argument("--param", action="append")
+    app_run.add_argument("--cursor")
+    app_run.add_argument("--explain", action="store_true")
+    plan = app.add_parser("read-plan")
+    plan.add_argument("app_id")
+    plan.add_argument("alias")
+    plan.add_argument("--file", help="JSON plan; file containing null unbinds")
     app_agent = app.add_parser("add-agent")
     app_agent.add_argument("app_id")
     app_agent.add_argument("alias")
@@ -308,7 +316,9 @@ def main(argv: list[str] | None = None) -> int:
                 assets = []
                 for item in args.assets or []:
                     name, _, path = item.partition("=")
-                    if name.startswith("static:") or path.startswith("@"):
+                    if path.startswith("table:"):
+                        assets.append({"name": name, "config": {"table": path[6:]}})
+                    elif name.startswith("static:") or path.startswith("@"):
                         rows = _read_rows(path.lstrip("@"))
                         assets.append({"name": name, "config": {"rows": rows}})
                     else:
@@ -362,11 +372,21 @@ def main(argv: list[str] | None = None) -> int:
             elif args.subcommand == "add-query":
                 _emit(platform.applications.add_query(
                     wid, args.app_id, user, args.alias, args.object_type,
-                    filters=_pairs(args.filters)))
+                    filters=_pairs(args.filters),
+                    expand=[dict(relation=k, direction=v) for k,v in _pairs(args.expand).items()]))
+            elif args.subcommand == "read-plan":
+                plans = platform.applications.read_plans
+                key = (wid, args.app_id, user, args.alias)
+                if args.file:
+                    _emit(plans.configure(*key, json.loads(Path(args.file).read_text(encoding="utf-8"))))
+                else:
+                    _emit(plans.inspect(*key))
             elif args.subcommand == "publish":
                 _emit(platform.applications.publish(wid, args.app_id, user))
             elif args.subcommand == "run-query":
-                _emit(platform.applications.run_query(wid, args.app_id, user, args.alias))
+                _emit(platform.applications.run_query(
+                    wid, args.app_id, user, args.alias, params=_pairs(args.param),
+                    cursor=_parse_scalar(args.cursor) if args.cursor else None, explain=args.explain))
             elif args.subcommand == "add-agent":
                 _emit(platform.applications.add_agent(
                     wid, args.app_id, user, args.alias, goal=args.goal,

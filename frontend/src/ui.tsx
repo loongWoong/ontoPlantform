@@ -6,7 +6,7 @@ import {
   type InputHTMLAttributes, type TextareaHTMLAttributes, type ButtonHTMLAttributes,
 } from "react";
 import { Check, Copy, WarningCircle } from "@phosphor-icons/react";
-import type { AgentStep, Obj } from "./api";
+import type { AgentStep, Obj, PropertySpec } from "./api";
 import { usePlatform } from "./store";
 import { ValueView } from "./components/ValueView";
 
@@ -167,6 +167,7 @@ type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 };
 export function Btn({ variant = "primary", size = "md", busy, children, ...rest }: BtnProps) {
   const cls = [
+    variant === "primary" && "primary",
     variant === "subtle" && "subtle",
     variant === "tint" && "tint",
     variant === "link" && "link",
@@ -174,7 +175,7 @@ export function Btn({ variant = "primary", size = "md", busy, children, ...rest 
     size === "sm" && "sm",
   ].filter(Boolean).join(" ");
   return (
-    <button type="button" className={cls} disabled={rest.disabled || busy} {...rest}>
+    <button type="button" className={cls} {...rest} disabled={rest.disabled || busy}>
       {busy ? "处理中…" : children}
     </button>
   );
@@ -284,11 +285,11 @@ export function ObjectTable({ objects, onOpen }: { objects: Obj[]; onOpen?: (ref
           </tr>
         </thead>
         <tbody>
-          {objects.map(o => {
+          {objects.map((o,index) => {
             const ref = `${o.type}/${o.id}`;
             return (
-              <tr key={ref}>
-                <td className="nowrap"><button type="button" className="link" onClick={() => open(ref)}>{ref}</button></td>
+              <tr key={ref+":"+index}>
+                <td className="nowrap">{o.read_only ? ref : <button type="button" className="link" onClick={() => open(ref)}>{ref}</button>}</td>
                 {cols.map(c => {
                   const v = o.properties[c];
                   return (
@@ -297,7 +298,7 @@ export function ObjectTable({ objects, onOpen }: { objects: Obj[]; onOpen?: (ref
                     </td>
                   );
                 })}
-                <td className="nowrap"><button type="button" className="link" onClick={() => open(ref)}>详情</button></td>
+                <td className="nowrap">{o.read_only ? "外部只读" : <button type="button" className="link" onClick={() => open(ref)}>详情</button>}</td>
               </tr>
             );
           })}
@@ -405,31 +406,38 @@ export const FILTER_OPS = [
   { v: "in", label: "属于" },
 ];
 export interface FilterRow { prop: string; op: string; value: string }
-export function FilterRowEditor({ rows, onChange, propPh = "属性名，如 balance" }: {
-  rows: FilterRow[]; onChange: (r: FilterRow[]) => void; propPh?: string;
+export function FilterRowEditor({ rows, onChange, properties, propPh = "属性名，如 balance" }: {
+  rows: FilterRow[]; onChange: (r: FilterRow[]) => void; propPh?: string; properties?:Record<string, PropertySpec>;
 }) {
   const set = (i: number, patch: Partial<FilterRow>) =>
     onChange(rows.map((r, j) => (i === j ? { ...r, ...patch } : r)));
   return (
     <div className="rows-edit">
-      {rows.map((r, i) => (
-        <div className="r filter" key={i}>
-          <input value={r.prop} placeholder={propPh} aria-label="属性名" onChange={e => set(i, { prop: e.target.value })} />
+      {rows.map((r, i) => {
+        const prop=properties?.[r.prop];
+        const options=prop?.enum?.length ? prop.enum : prop?.type==="boolean" ? [true,false]:[];
+        return <div className="r filter" key={i}>
+          {properties ? <select value={r.prop} aria-label="属性名" onChange={e=>set(i,{prop:e.target.value,value:"",op:""})}>
+            <option value="">选择属性</option>
+            {Object.entries(properties).map(([key,p])=><option key={key} value={key}>{key} · {p.description||p.type}</option>)}
+          </select> : <input value={r.prop} placeholder={propPh} aria-label="属性名" onChange={e => set(i, { prop: e.target.value })} />}
           <select value={r.op} aria-label="比较方式" onChange={e => set(i, { op: e.target.value })}>
-            {FILTER_OPS.map(o => <option key={o.v} value={o.v}>{o.label}</option>)}
+            {FILTER_OPS.filter(o=>!prop || (prop.type==="boolean"?["","in"].includes(o.v):["integer","number","datetime"].includes(prop.type)?o.v!=="contains":true)).map(o => <option key={o.v} value={o.v}>{o.label}</option>)}
           </select>
-          <input value={r.value} placeholder="值，如 10" aria-label="值" onChange={e => set(i, { value: e.target.value })} />
+          {options.length>0 && r.op!=="in" ? <select aria-label="值" value={r.value} onChange={e=>set(i,{value:e.target.value})}>
+            <option value="">选择值</option>{options.map(v=><option key={String(v)}>{String(v)}</option>)}
+          </select> : <input type={r.op!=="in"&&["number","integer"].includes(prop?.type||"")?"number":"text"} step={prop?.type==="integer"?1:"any"} value={r.value} placeholder={r.op==="in"?"多个值用逗号分隔":prop?.unit||"输入值"} aria-label="值" onChange={e => set(i, { value: e.target.value })} />}
           <button type="button" className="subtle" aria-label="删除这条条件"
                   onClick={() => onChange(rows.filter((_, j) => j !== i))}>×</button>
-        </div>
-      ))}
+        </div>;
+      })}
       <Btn variant="subtle" size="sm" onClick={() => onChange([...rows, { prop: "", op: "", value: "" }])}>添加条件</Btn>
     </div>
   );
 }
 
 /** 把过滤行编译成后端过滤语法（prop / prop__gt / 类型自动识别） */
-export function buildFilters(rows: FilterRow[]): Record<string, unknown> {
+export function buildFilters(rows: FilterRow[], properties?:Record<string,PropertySpec>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const r of rows) {
     const prop = r.prop.trim();
@@ -437,8 +445,9 @@ export function buildFilters(rows: FilterRow[]): Record<string, unknown> {
     const key = r.op ? `${prop}__${r.op}` : prop;
     const raw = r.value.trim();
     if (raw === "") continue;
-    if (r.op === "in") { out[key] = raw.split(/[,，、]/).map(v => guessScalar(v.trim())).filter(v => v !== ""); continue; }
-    out[key] = guessScalar(raw);
+    const cast=properties?.[prop]?.type==="string" ? String : guessScalar;
+    if (r.op === "in") { out[key] = raw.split(/[,，、]/).map(v => cast(v.trim())).filter(v => v !== ""); continue; }
+    out[key] = cast(raw);
   }
   return out;
 }

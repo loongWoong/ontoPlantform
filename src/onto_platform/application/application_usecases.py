@@ -689,12 +689,19 @@ class RunAppQuery(_AppMixin):
     def __init__(self, ctx: ApplicationContext) -> None:
         self._ctx = ctx
 
-    def __call__(self, workspace_id: str, app_id: str, actor: str, alias: str) -> dict:
+    def __call__(self, workspace_id: str, app_id: str, actor: str, alias: str,
+                 params=None, cursor=None, explain=False, *, agent=False) -> dict:
         self._ctx.require(actor, workspace_id, "viewer")
         app = self._load(self._ctx, workspace_id, app_id)
         query = app.queries.get(alias)
         if query is None:
             raise NotFoundError(f"query {alias!r} not found in application {app_id!r}")
+        from .semantic_query import ReadPlans
+        external = ReadPlans(self._ctx).run(
+            workspace_id, app_id, actor, query, {} if params is None else params,
+            cursor, explain, agent)
+        if external is not None:
+            return external
         gateway = self._ctx.gateway_for(workspace_id)
         objects = gateway.find_objects(query.object_type, query.filters)
         expansions = []

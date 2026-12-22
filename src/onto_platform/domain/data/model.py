@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 from ...errors import ValidationError
 
-DATASOURCE_KINDS = ("static", "sqlite", "rest")
+DATASOURCE_KINDS = ("static", "sqlite", "rest", "mysql", "trino", "elasticsearch")
 
 
 @dataclass(slots=True)
@@ -59,7 +59,7 @@ class DataSource:
     id: str
     workspace_id: str
     name: str
-    kind: str  # static | sqlite | rest
+    kind: str  # DATASOURCE_KINDS
     config: dict = field(default_factory=dict)
     assets: dict[str, DataAsset] = field(default_factory=dict)
     created_at: str = ""

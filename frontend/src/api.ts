@@ -644,7 +644,7 @@ export interface Application {
   };
   created_at?: string; updated_at?: string;
 }
-export interface Obj { type: string; id: string; properties: Record<string, unknown> }
+export interface Obj { read_only?:boolean; type: string; id: string; properties: Record<string, unknown> }
 export interface ChangeEvent { seq: number; ts: string; source: string; function?: string; changes: Record<string, unknown>[] }
 export interface StateSnapshot {
   ref: string; as_of_seq: number; head_seq: number; oldest_seq: number;
@@ -1108,7 +1108,22 @@ export interface AgentRun {
   evidence?: Record<string, unknown> | null;
   budget_used?: Record<string, unknown> | null;
 }
-export interface QueryResult { query: string; objects: Obj[]; expand: { relation: string; direction: string; objects: Obj[] }[] }
+export interface PlanSummary {
+  app_id: string; alias: string; allowed: boolean; revision: string; allow_agent?: boolean;
+  inputs: { name: string; property: string; op: string; type: string }[];
+  targets: string[]; window_days?: number;
+}
+export interface QueryCatalog {
+  objects: Ontology["objects"]; relations: Ontology["relations"]; plans: PlanSummary[]; version?: number;
+}
+export interface QueryResult {
+  query: string; objects: Obj[];
+  expand: { relation: string; direction: string; objects: { from: string; object: Obj }[] }[];
+  meta?: { complete: boolean; next_cursor: string | number | null; trace_id: string;
+    revision: string; explain: boolean; steps: { object_type: string; asset: string;
+      kind: string; operation: string; rows?: number; elapsed_ms?: number; limit: number }[] };
+}
+export interface QueryOptions { params?: Record<string, unknown>; cursor?: string | number; explain?: boolean }
 
 /* ---------------- 工作空间级模型配置（P2-14） ---------------- */
 export interface LlmConfig {
@@ -2047,6 +2062,7 @@ export interface Api {
     idempotency_key: string;
   }): Promise<InvokeResult>;
 
+  queryCatalog(wid: string): Promise<QueryCatalog>;
   applications(wid: string): Promise<Application[]>;
   application(wid: string, aid: string): Promise<Application>;
   createApplication(wid: string, name: string, description: string): Promise<Application>;
@@ -2068,7 +2084,8 @@ export interface Api {
   removeQuery(wid: string, aid: string, alias: string): Promise<Application>;
   removeAgent(wid: string, aid: string, alias: string): Promise<Application>;
   detachCapability(wid: string, aid: string, capability_id: string): Promise<Application>;
-  runQuery(wid: string, aid: string, alias: string): Promise<QueryResult>;
+  runQuery(wid: string, aid: string, alias: string, options?: QueryOptions): Promise<QueryResult>;
+  readPlan(wid: string, aid: string, alias: string, spec?: unknown): Promise<{ spec: unknown }>;
   runAppAgent(wid: string, aid: string, alias: string, body: { goal?: string; max_steps?: number; llm?: LlmChoice }): Promise<AgentRun>;
   objective(wid: string, aid: string): Promise<ObjectiveEvaluation>;
   evaluateObjective(wid: string, aid: string): Promise<ObjectiveEvaluation>;
@@ -2342,6 +2359,7 @@ export const api: Api = {
   deleteCapability: (wid, cid) =>
     del(ws(wid, `/capabilities/${encodeURIComponent(cid)}`)),
   invoke: (wid, b) => post(ws(wid, "/invoke"), b),
+  queryCatalog: wid => call(ws(wid, "/query-catalog")),
   applications: wid => call(ws(wid, "/applications")),
   application: (wid, aid) => call(ws(wid, `/applications/${encodeURIComponent(aid)}`)),
   createApplication: (wid, name, description) => post(ws(wid, "/applications"), { name, description }),
@@ -2368,7 +2386,8 @@ export const api: Api = {
     del(ws(wid, `/applications/${encodeURIComponent(aid)}/agents/${encodeURIComponent(alias)}`)),
   detachCapability: (wid, aid, capability_id) =>
     del(ws(wid, `/applications/${encodeURIComponent(aid)}/capabilities/${encodeURIComponent(capability_id)}`)),
-  runQuery: (wid, aid, alias) => post(ws(wid, `/applications/${encodeURIComponent(aid)}/query`), { alias }),
+  runQuery: (wid, aid, alias, options) => post(ws(wid, `/applications/${encodeURIComponent(aid)}/query`), { alias, ...options }),
+  readPlan: (wid, aid, alias, spec) => post(ws(wid, `/applications/${encodeURIComponent(aid)}/read-plan`), { alias, spec }),
   runAppAgent: (wid, aid, alias, b) =>
     post(ws(wid, `/applications/${encodeURIComponent(aid)}/agents/${encodeURIComponent(alias)}/agent`), b),
   objective: (wid, aid) =>

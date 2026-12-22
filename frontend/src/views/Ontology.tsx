@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { ModelStudio } from "./ModelStudio";
+import { TypeDesigner } from "./TypeDesigner";
+import { useEffect, useState } from "react";
 import {
   ArrowCounterClockwise, ArrowRight, CheckCircle, ListChecks, PencilSimple, SealCheck, Trash, WarningCircle,
 } from "@phosphor-icons/react";
 import {
-  api, type ObjectTypeSpec, type OntologyLint, type PropertySpec,
+  api, type ObjectTypeSpec, type OntologyLint,
   type RelationSpec, type VocabTerm,
 } from "../api";
 import { useAction, usePlatform } from "../store";
@@ -11,23 +13,27 @@ import { OntologyGraph } from "../components/OntologyGraph";
 import { OntologyDraftPanel } from "./OntologyDraft";
 import { OntologyWorkflow } from "./OntologyWorkflow";
 import {
-  MetaEditDrawer, ObjectEditDrawer, RelationEditDrawer, TermEditDrawer,
+  MetaEditDrawer, RelationEditDrawer, TermEditDrawer,
 } from "./OntologyEdit";
 import {
   Btn, Card, Collapsible, Empty, ErrorNote, Field, KIND_LABEL, LIFECYCLE_LABEL,
-  Loading, PageHead, PropertyList, RowEditor, Select, TableWrap, Tag, TextInput, useLoad, type Row,
+  Loading, PageHead, PropertyList, Select, TableWrap, Tag, TextInput, useLoad,
 } from "../ui";
 
-const TYPES = ["string", "number", "integer", "boolean"];
+
 type Panel = "object" | "relation" | "term";
 
 export function OntologyView() {
-  const { wid, toast, confirm, refreshRuntime, go, objectTypes } = usePlatform();
-  const [panel, setPanel] = useState<Panel>("object");
+  const { wid, toast, confirm, refreshRuntime, go, objectTypes, params } = usePlatform();
+  const [panel, setPanel] = useState<Panel>(params.panel === "relation" ? "relation" : "object");
   /** 本体结构的三种读法：表格用来改，关系图看全局联系，工程流看一轮怎么收敛。 */
-  const [view, setView] = useState<"table" | "graph" | "workflow">("table");
+  const [view, setView] = useState<"studio" | "table" | "graph" | "workflow">(params.panel==="relation"?"table":"studio");
+  const [selected,setSelected]=useState(params.type||"");
+  useEffect(()=>setSelected(params.type||""),[params.type]);
+  const [problems,setProblems]=useState<string[]|null>(null);
   const [lint, setLint] = useState<OntologyLint | null>(null);
   const load = useLoad(() => (wid ? api.ontology(wid) : Promise.resolve(null)), [wid]);
+  const refreshModel=()=>{setProblems(null);setLint(null);load.reload();};
   const ont = load.data;
   const frozen = ont?.lifecycle === "published";
   /** 修订草稿（有 parent_version）才能丢弃；非修订草稿没有可恢复的上一版。 */
@@ -42,36 +48,23 @@ export function OntologyView() {
     setEditMeta(false); setEditObject(null); setEditRelation(null); setEditTerm(null);
   };
 
-  /* ---- 新增对象 ---- */
-  const [objName, setObjName] = useState("");
-  const [objDesc, setObjDesc] = useState("");
-  const [props, setProps] = useState<Row[]>([{ a: "", b: "string" }]);
-  const { run: addObject, running: addingObj } = useAction(async () => {
-    if (!wid) return;
-    if (!objName.trim()) { toast("请填写对象名，例如 Vehicle", "err"); return; }
-    const properties: PropertySpec[] = props
-      .filter(r => r.a.trim())
-      .map(r => ({ name: r.a.trim(), type: r.b || "string" }));
-    await api.addObject(wid, { name: objName.trim(), description: objDesc.trim(), properties });
-    setObjName(""); setObjDesc(""); setProps([{ a: "", b: "string" }]);
-    toast(`对象「${objName.trim()}」已加入草稿`, "ok");
-    load.reload();
-  }, [wid, objName, objDesc, props]);
-
   /* ---- 新增关系 ---- */
   const objectNames = Object.keys(ont?.objects || {});
   const [relName, setRelName] = useState("");
-  const [relSource, setRelSource] = useState("");
+  const [relSource, setRelSource] = useState(params.type || "");
   const [relTarget, setRelTarget] = useState("");
+  const [cardinality,setCardinality]=useState("");
+  const [inverse,setInverse]=useState("");
   const [relDesc, setRelDesc] = useState("");
   const { run: addRelation, running: addingRel } = useAction(async () => {
     if (!wid) return;
     if (!relName.trim() || !relSource || !relTarget) { toast("关系名、源对象、目标对象都要填", "err"); return; }
-    await api.addRelation(wid, { name: relName.trim(), source: relSource, target: relTarget, description: relDesc.trim() });
-    setRelName(""); setRelDesc("");
+    if(ont?.relations[relName.trim()]) throw new Error("关系标识重复，请编辑已有关系");
+    await api.addRelation(wid, { cardinality,inverse:inverse.trim(),name: relName.trim(), source: relSource, target: relTarget, description: relDesc.trim() });
+    setRelName(""); setRelDesc("");setCardinality("");setInverse("");
     toast(`关系「${relName.trim()}」已加入草稿`, "ok");
-    load.reload();
-  }, [wid, relName, relSource, relTarget, relDesc]);
+    refreshModel();
+  }, [wid, ont, relName, relSource, relTarget, relDesc,cardinality,inverse]);
 
   /* ---- 新增术语 ---- */
   const [term, setTerm] = useState("");
@@ -81,14 +74,15 @@ export function OntologyView() {
   const { run: addTerm, running: addingTerm } = useAction(async () => {
     if (!wid) return;
     if (!term.trim() || !concept.trim()) { toast("术语和它指向的概念都要填", "err"); return; }
+    if(ont?.vocabulary[term.trim()]) throw new Error("术语已存在，请编辑已有术语");
     await api.addTerm(wid, {
       term: term.trim(), concept: concept.trim(), kind: termKind,
       aliases: aliases.split(/[，,、]/).map(s => s.trim()).filter(Boolean),
     });
     setTerm(""); setConcept(""); setAliases("");
     toast(`术语「${term.trim()}」已加入草稿`, "ok");
-    load.reload();
-  }, [wid, term, concept, termKind, aliases]);
+    refreshModel();
+  }, [wid, ont, term, concept, termKind, aliases]);
 
   /* ---- 删除草稿里的一行 ---- */
   const { run: removeRow, running: removing } = useAction(async (kind: Panel, name: string) => {
@@ -97,7 +91,7 @@ export function OntologyView() {
     else if (kind === "relation") await api.removeRelation(wid, name);
     else await api.removeTerm(wid, name);
     toast(`已从草稿删除${kind === "object" ? "对象" : kind === "relation" ? "关系" : "术语"}「${name}」`, "ok");
-    load.reload();
+    refreshModel();
   }, [wid]);
 
   const askRemove = (kind: Panel, name: string) => confirm({
@@ -118,6 +112,7 @@ export function OntologyView() {
   const { run: validate, running: validating } = useAction(async () => {
     if (!wid) return;
     const r = await api.validateOntology(wid);
+    setProblems(r.problems);
     if (r.ok) toast("语义检查通过，可以发布", "ok");
     else toast("还有 " + r.problems.length + " 个问题：" + r.problems.join("；"), "err");
   }, [wid]);
@@ -131,18 +126,21 @@ export function OntologyView() {
 
   const { run: publish, running: publishing } = useAction(async () => {
     if (!wid) return;
+    const check=await api.validateOntology(wid);
+    setProblems(check.problems);
+    if (!check.ok) {toast("语义检查未通过，请修正后发布","err");return;}
     await api.publishOntology(wid);
     await refreshRuntime();
     toast("业务世界已启动，现在可以接入数据了", "ok");
     setLint(null);
-    load.reload();
+    refreshModel();
   }, [wid]);
 
   const { run: revise, running: revising } = useAction(async () => {
     if (!wid) return;
     await api.reviseOntology(wid);
     toast("已复制出一个新草稿版本，可以继续演进", "ok");
-    load.reload();
+    refreshModel();
   }, [wid]);
 
   /* ---- 丢弃修订草稿：恢复上一发布版本 ---- */
@@ -152,7 +150,7 @@ export function OntologyView() {
     const back = res.restored?.version;
     toast(typeof back === "number" ? `已丢弃草稿，当前定义恢复为 v${back}` : "已丢弃草稿，恢复到上一发布版本", "ok");
     await refreshRuntime();
-    load.reload();
+    refreshModel();
   }, [wid]);
 
   if (load.loading && !ont) {
@@ -237,9 +235,9 @@ export function OntologyView() {
               <ArrowCounterClockwise size={14} /> 丢弃草稿
             </Btn>
           )}
-          <Btn variant="subtle" busy={validating} disabled={frozen} onClick={() => void validate()}>
+          {!frozen && <Btn variant="subtle" busy={validating} onClick={() => void validate()}>
             <ListChecks size={14} /> 语义检查
-          </Btn>
+          </Btn>}
           <Btn variant="subtle" busy={linting} onClick={() => void runLint()}>
             <WarningCircle size={14} /> 建模检查
           </Btn>
@@ -273,12 +271,12 @@ export function OntologyView() {
         </>}
       />
 
-      {frozen && (
-        <div className="banner warn">
-          本体已发布。直接修改会被拒绝；用右上角「修订」复制出新草稿，再发布升级。
-        </div>
-      )}
 
+
+      {problems && !frozen && <div className={"banner "+(problems.length?"warn":"info")} role="status">
+        <strong>{problems.length?"语义检查未通过 · "+problems.length+" 项":"语义检查通过"}</strong>
+        {problems.map((problem,i)=><p key={i}>{problem}</p>)}
+      </div>}
       {lint && (
         <div className={"banner " + (lint.ok ? "info" : "warn")}>
           <b>建模检查 · v{lint.version}</b>{" "}
@@ -296,26 +294,38 @@ export function OntologyView() {
       )}
 
       <div className="subtabs compact onto-view-tabs" role="tablist" aria-label="本体展示方式">
+        <button type="button" role="tab" aria-selected={view === "studio"} onClick={()=>setView("studio")}>对象设计</button>
         <button type="button" role="tab" aria-selected={view === "table"}
-                onClick={() => setView("table")}>表格</button>
+                onClick={() => setView("table")}>全部定义</button>
         <button type="button" role="tab" aria-selected={view === "graph"}
                 onClick={() => setView("graph")}>关系图</button>
         <button type="button" role="tab" aria-selected={view === "workflow"}
                 onClick={() => setView("workflow")}>工程流</button>
       </div>
 
-      {view === "workflow" ? (
+      {view==="studio" ? <>
+        <ModelStudio ont={ont} selected={selected} onSelect={name=>{setSelected(name);go("ontology",{type:name});}} edit={setEditObject} relation={setEditRelation} term={setEditTerm}
+          create={(kind,name)=>{
+            setPanel(kind);setView("table");
+            if(kind==="relation") setRelSource(name);
+            else {setTermKind("object");setConcept(name);}
+            requestAnimationFrame(()=>document.querySelector(".model-create")?.scrollIntoView({block:"center"}));
+          }}/>
+        {!frozen && <Collapsible label="AI 辅助建模 · 从业务描述生成草稿">
+          <OntologyDraftPanel frozen={false} onApplied={async()=>{await refreshRuntime();refreshModel();}}/>
+        </Collapsible>}
+      </> : view === "workflow" ? (
         <div className="wf-full">
           <OntologyWorkflow
             ontology={ont}
-            onRefresh={async () => { await refreshRuntime(); load.reload(); }}
+            onRefresh={async () => { await refreshRuntime(); refreshModel(); }}
             onShowStructure={next => setView(next)}
           />
         </div>
       ) : (
-      <div className="layout main-stage">
+      <div className={frozen?"layout":"layout main-stage"}>
         <div>
-          <Card title="已发布结构" sub="运行时的结构版本由发布动作推进；这里展示的是平台侧定义。"
+          <Card title={frozen ? "已发布结构" : "本体草稿"} sub="运行时的结构版本由发布动作推进；这里展示的是平台侧定义。"
                 aside={<Tag kind={frozen ? "ok" : "warn"}>{LIFECYCLE_LABEL[ont.lifecycle] || ont.lifecycle}</Tag>}>
             {view === "graph" ? (
               <OntologyGraph
@@ -329,7 +339,7 @@ export function OntologyView() {
                 <Collapsible defaultOpen label="AI 快速建模：粘贴一段业务描述，自动生成草稿">
                   <OntologyDraftPanel
                     frozen={frozen}
-                    onApplied={async () => { await refreshRuntime(); load.reload(); }}
+                    onApplied={async () => { await refreshRuntime(); refreshModel(); }}
                   />
                 </Collapsible>
 
@@ -363,7 +373,7 @@ export function OntologyView() {
           </Collapsible>
         </div>
 
-        <Card title="添加到草稿" tight aside={frozen ? <Tag kind="warn">已锁定</Tag> : undefined}>
+        {!frozen && <div className="model-create"><Card title="添加到草稿" tight aside={frozen ? <Tag kind="warn">已锁定</Tag> : undefined}>
           <div className="subtabs" role="tablist" tabIndex={0} aria-label="新增内容类型">
             {([["object", "对象"], ["relation", "关系"], ["term", "业务术语"]] as [Panel, string][]).map(([k, l]) => (
               <button key={k} type="button" role="tab" aria-selected={panel === k}
@@ -373,21 +383,7 @@ export function OntologyView() {
           <div className="aside-body">
             {frozen && <div className="banner warn">定义已锁定，不能继续添加；先点右上角「修订」。</div>}
 
-            {panel === "object" && (
-              <form className="panel-form" onSubmit={e => { e.preventDefault(); void addObject(); }}>
-                <Field label="对象名" hint="用业务里真实存在的名字，例如 Vehicle、TollStation。">
-                  <TextInput value={objName} placeholder="Vehicle" onChange={e => setObjName(e.target.value)} disabled={frozen} />
-                </Field>
-                <Field label="业务含义">
-                  <TextInput value={objDesc} placeholder="车辆" onChange={e => setObjDesc(e.target.value)} disabled={frozen} />
-                </Field>
-                <Field label="属性" top hint="一行一个：属性名 + 类型。">
-                  <RowEditor rows={props} onChange={setProps} phA="属性名，如 plate" phB="类型"
-                             bKind="select" bOptions={TYPES} />
-                </Field>
-                <Btn type="submit" busy={addingObj} disabled={frozen}>添加对象</Btn>
-              </form>
-            )}
+            {panel === "object" && <Btn onClick={()=>setEditObject("")}>新建对象</Btn>}
 
             {panel === "relation" && (
               <form className="panel-form" onSubmit={e => { e.preventDefault(); void addRelation(); }}>
@@ -404,6 +400,11 @@ export function OntologyView() {
                     {objectNames.map(o => <option key={o} value={o}>{o}</option>)}
                   </Select>
                 </Field>
+                <Field label="关系基数"><Select value={cardinality} onChange={e=>setCardinality(e.target.value)}>
+                  <option value="">未限定</option><option value="one-to-one">一对一</option><option value="one-to-many">一对多</option>
+                  <option value="many-to-one">多对一</option><option value="many-to-many">多对多</option>
+                </Select></Field>
+                <Field label="反向关系"><TextInput value={inverse} placeholder="可选" onChange={e=>setInverse(e.target.value)}/></Field>
                 <Field label="业务含义"><TextInput value={relDesc} placeholder="车辆通过收费站" onChange={e => setRelDesc(e.target.value)} disabled={frozen} /></Field>
                 <Btn type="submit" busy={addingRel} disabled={frozen}>添加关系</Btn>
               </form>
@@ -414,14 +415,19 @@ export function OntologyView() {
                 <Field label="说法" hint="业务人员嘴里怎么讲，例如「收费站」。">
                   <TextInput value={term} placeholder="收费站" onChange={e => setTerm(e.target.value)} disabled={frozen} />
                 </Field>
-                <Field label="指向"><TextInput value={concept} placeholder="TollStation 或 TollStation.status" onChange={e => setConcept(e.target.value)} disabled={frozen} /></Field>
+
                 <Field label="种类">
-                  <Select value={termKind} onChange={e => setTermKind(e.target.value)} disabled={frozen}>
+                  <Select value={termKind} onChange={e => {setTermKind(e.target.value);setConcept("");}} disabled={frozen}>
                     <option value="object">对象</option>
                     <option value="property">属性</option>
                     <option value="relation">关系</option>
                   </Select>
                 </Field>
+                <Field label="指向概念"><Select value={concept} onChange={e=>setConcept(e.target.value)}>
+                  <option value="">选择概念</option>
+                  {(termKind==="object"?objectNames:termKind==="relation"?Object.keys(ont.relations):
+                    objectNames.flatMap(n=>Object.keys(ont.objects[n].properties).map(k=>n+"."+k))).map(k=><option key={k}>{k}</option>)}
+                </Select></Field>
                 <Field label="同义词" hint="逗号分隔。同义词越多，AI 越听得懂人话。">
                   <TextInput value={aliases} placeholder="收费场站, 站点" onChange={e => setAliases(e.target.value)} disabled={frozen} />
                 </Field>
@@ -437,28 +443,27 @@ export function OntologyView() {
               </div>
             )}
           </div>
-        </Card>
+        </Card></div>}
       </div>
       )}
 
       {!frozen && wid && editMeta && (
         <MetaEditDrawer wid={wid} ont={ont} onClose={closeEditors}
-                        onSaved={() => { closeEditors(); load.reload(); }} />
+                        onSaved={() => { closeEditors(); refreshModel(); }} />
       )}
-      {!frozen && wid && editObject && ont.objects[editObject] && (
-        <ObjectEditDrawer key={`obj-${editObject}`} wid={wid} name={editObject} spec={ont.objects[editObject]}
-                          onClose={closeEditors}
-                          onSaved={() => { closeEditors(); load.reload(); }} />
+      {!frozen && wid && editObject!==null && (
+        <TypeDesigner key={editObject} wid={wid} name={editObject} names={objectNames} spec={ont.objects[editObject]}
+          onClose={closeEditors} onSaved={name=>{setSelected(name);closeEditors();refreshModel();if(view==="studio") go("ontology",{type:name});}}/>
       )}
       {!frozen && wid && editRelation && ont.relations[editRelation] && (
         <RelationEditDrawer key={`rel-${editRelation}`} wid={wid} name={editRelation} spec={ont.relations[editRelation]}
                             onClose={closeEditors}
-                            onSaved={() => { closeEditors(); load.reload(); }} />
+                            onSaved={() => { closeEditors(); refreshModel(); }} />
       )}
       {!frozen && wid && editTerm && ont.vocabulary[editTerm] && (
         <TermEditDrawer key={`term-${editTerm}`} wid={wid} term={editTerm} spec={ont.vocabulary[editTerm]}
                         onClose={closeEditors}
-                        onSaved={() => { closeEditors(); load.reload(); }} />
+                        onSaved={() => { closeEditors(); refreshModel(); }} />
       )}
     </>
   );
@@ -495,7 +500,8 @@ function ObjectsTable({ objects, frozen, busy, onEdit, onDelete }: {
   onEdit: (name: string) => void;
   onDelete: (name: string) => void;
 }) {
-  const entries = Object.entries(objects);
+  const { go, params } = usePlatform();
+  const entries = Object.entries(objects).sort(([a],[b]) => Number(b===params.type)-Number(a===params.type));
   if (!entries.length) return <Empty title="还没有对象" hint="在右侧「对象」页签里添加第一个业务对象。" />;
   return (
     <>
@@ -506,7 +512,7 @@ function ObjectsTable({ objects, frozen, busy, onEdit, onDelete }: {
           <tbody>
             {entries.map(([name, o]) => (
               <tr key={name}>
-                <td className="nowrap"><b>{name}</b></td>
+                <td className="nowrap">{frozen ? <button className="link" onClick={() => go("workbench",{type:name})}>{name}</button> : <b>{name}</b>}</td>
                 <td title={o.description || ""}>{o.description || "–"}</td>
                 <td className="wrap">
                   <PropertyList properties={o.properties} />

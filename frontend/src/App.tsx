@@ -1,11 +1,11 @@
-import { Component, useEffect, useState, type ReactElement, type ReactNode } from "react";
+import { lazy, Suspense, Component, useEffect, useState, type ReactElement, type ReactNode } from "react";
 import {
   CaretRight, Command as CommandIcon, Graph, MagnifyingGlass,
   SidebarSimple, Sparkle, SquaresFour,
 } from "@phosphor-icons/react";
 import { api } from "./api";
 import { LS, PlatformProvider, useAction, usePlatform } from "./store";
-import { Btn, Select, Tag } from "./ui";
+import { Btn, Select, Tag, Loading } from "./ui";
 import { AiDrawer } from "./views/AiDrawer";
 import { CommandPalette } from "./CommandPalette";
 import { NAV, PAGE_LABEL } from "./nav";
@@ -17,10 +17,11 @@ import { ApplicationView } from "./views/Application";
 import { StateView } from "./views/StateBrowser";
 import { SmartUIView } from "./views/SmartUI";
 import { AIView } from "./views/AIView";
-import { OperationsView } from "./views/Operations";
 import { AssistantView } from "./views/Assistant";
 import { SettingsView } from "./views/Settings";
 import { SecurityView } from "./views/Security";
+
+const OperationsView = lazy(async () => ({default: (await import("./views/Operations")).OperationsView}));
 
 const VIEWS: Record<string, () => ReactElement> = {
   workbench: Workbench,
@@ -31,7 +32,7 @@ const VIEWS: Record<string, () => ReactElement> = {
   state: StateView,
   smartui: SmartUIView,
   aiview: AIView,
-  operations: OperationsView,
+  operations: () => <Suspense fallback={<Loading/>}><OperationsView/></Suspense>,
   assistant: AssistantView,
   settings: SettingsView,
   security: SecurityView,
@@ -71,7 +72,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { err: Error | nu
 }
 
 function Shell() {
-  const { nav, wid, go, setAiOpen, aiOpen } = usePlatform();  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(LS.collapsed) === "1");
+  const { nav, wid, go, params, setAiOpen, aiOpen } = usePlatform();  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(LS.collapsed) === "1");
   const [palette, setPalette] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const View = VIEWS[nav] || Workbench;
@@ -110,7 +111,14 @@ function Shell() {
               </div>
             </div>
           ) : (
-            <View />
+            <div key={JSON.stringify([wid, nav, nav==="ontology"?"":params.type, params.app])} className="flow-root">
+              {params.type && nav !== "workbench" && <div className="flow-context">
+                <Btn size="sm" variant="link" onClick={() => go("workbench",{type:params.type})}>返回对象工作台</Btn>
+                <CaretRight/> <b>{params.type}</b>
+                <Btn size="sm" variant="subtle" onClick={() => go(nav)}>清除对象范围</Btn>
+              </div>}
+              <View />
+            </div>
           )}
         </main>
       </div>

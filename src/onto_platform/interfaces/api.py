@@ -1245,6 +1245,8 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if rest == ["smart-ui", "sbom"]:
                 platform.ctx.require(user, wid, "viewer")
                 return self._send(200, platform.smartui.sbom())
+            if rest == ["query-catalog"]:
+                return self._send(200, platform.applications.read_plans.catalog(wid, user))
             if rest == ["applications"]:
                 return self._send(200, platform.applications.list(wid, actor=user))
             if rest == ["rules"]:
@@ -2309,9 +2311,16 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     goal_override=body.get("goal", ""),
                     provider=_provider_from(body),
                     max_steps=int(body.get("max_steps", 8))))
+            if len(rest) == 3 and rest[0] == "applications" and rest[2] == "read-plan":
+                plans = platform.applications.read_plans
+                alias = body.get("alias", "")
+                if "spec" not in body:
+                    return self._send(200, plans.inspect(wid, rest[1], user, alias))
+                return self._send(200, plans.configure(wid, rest[1], user, alias, body["spec"]))
             if len(rest) == 3 and rest[0] == "applications" and rest[2] == "query":
                 return self._send(200, platform.applications.run_query(
-                    wid, rest[1], user, body.get("alias", "")))
+                    wid, rest[1], user, body.get("alias", ""), params=body.get("params"),
+                    cursor=body.get("cursor"), explain=body.get("explain") is True))
             if len(rest) == 3 and rest[0] == "todos" and rest[2] == "resolve":
                 return self._send(200, platform.objectives.resolve_todo(
                     wid, user, rest[1], note=body.get("note", "")))

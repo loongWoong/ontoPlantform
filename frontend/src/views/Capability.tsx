@@ -36,7 +36,7 @@ const TEMPLATES: Record<string, string> = {
 };
 
 export function CapabilityView() {
-  const { wid, toast, confirm, go, refreshRuntime } = usePlatform();
+  const { wid, toast, confirm, go, params, refreshRuntime } = usePlatform();
   const [runTarget, setRunTarget] = useState<Capability | null>(null);
   const [editing, setEditing] = useState<Capability | null>(null);
   const [cloning, setCloning] = useState<Capability | null>(null);
@@ -44,8 +44,8 @@ export function CapabilityView() {
   const load = useLoad(() => (wid ? api.capabilities(wid) : Promise.resolve([] as Capability[])), [wid]);
   const caps = load.data || [];
   const shown = useMemo(
-    () => caps.filter(c => filter === "all" || c.lifecycle === filter),
-    [caps, filter],
+    () => caps.filter(c => (!params.type || c.target_type === params.type) && (filter === "all" || c.lifecycle === filter)),
+    [caps, filter, params.type],
   );
 
   const { run: publish, running: publishing } = useAction(async (c: Capability) => {
@@ -79,10 +79,11 @@ export function CapabilityView() {
         </>}
         actions={<>
           <Btn variant="subtle" onClick={load.reload} busy={load.loading}>刷新</Btn>
-          <Btn variant="subtle" onClick={() => go("state")}>看对象实例 <ArrowRight size={14} /></Btn>
+          <Btn variant="subtle" onClick={() => go("state", params.ref?{ref:params.ref}:params.type?{type:params.type}:{})}>看对象实例 <ArrowRight size={14} /></Btn>
         </>}
       />
 
+      {params.ref && <p className="flow-context">当前操作对象 <strong>{params.ref}</strong> 选择已发布能力后核对输入，再确认执行。</p>}
       {load.loading && <Loading />}
 
       <div className="layout main-panel">
@@ -142,6 +143,8 @@ export function CapabilityView() {
                                 <Play size={12} weight="fill" /> 执行
                               </Btn>
                             )}
+                            {c.lifecycle==="published" && <Btn size="sm" variant="subtle"
+                              onClick={()=>go("application",{tab:"caps",type:c.target_type,cap:c.id})}>挂载到应用</Btn>}
                             <Btn size="sm" variant="subtle"
                                  aria-label={`克隆能力 ${c.name} 为草稿`}
                                  title="复制一份定义成新草稿，原能力保持不变"
@@ -389,15 +392,16 @@ function CloneCapability({ cap, onClose, onSaved }: {
 
 function CreateCapability({ onDone }: { onDone: () => void }) {
   const { wid, toast, refreshRuntime, objectTypes } = usePlatform();
+  const { params } = usePlatform();
   const [key, setKey] = useState("");
   const [name, setName] = useState("");
-  const [target, setTarget] = useState("");
+  const [target, setTarget] = useState(params.type || "");
   const [desc, setDesc] = useState("");
   const [kind, setKind] = useState("python");
   const [impl, setImpl] = useState("");
   const [contract, setContract] = useState("");
   const [inputs, setInputs] = useState<Row[]>([{ a: "amount", b: "number" }]);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(params.create === "1");
 
   const { run, running } = useAction(async () => {
     if (!wid) return;
@@ -484,9 +488,9 @@ function CreateCapability({ onDone }: { onDone: () => void }) {
 
 /** 执行抽屉：一次用户动作一个幂等键；未知结果只允许人工查证，不提供重试。 */
 function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
-  const { wid, toast } = usePlatform();
+  const { wid, toast, params } = usePlatform();
   const [type, setType] = useState(cap.target_type);
-  const [ref, setRef] = useState("");
+  const [ref, setRef] = useState(params.ref?.startsWith(cap.target_type+"/") ? params.ref : "");
   const [args, setArgs] = useState<Record<string, string>>({});
   const [result, setResult] = useState<InvokeResult | null>(null);
   const [evidence, setEvidence] = useState("");
@@ -512,7 +516,8 @@ function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
     for (const i of typed) {
       const raw = args[i.name];
       if (raw === undefined || raw === "") continue;
-      if ((i.type === "number" || i.type === "integer") && Number.isNaN(Number(raw))) {
+      if (i.type==="integer" && !Number.isSafeInteger(Number(raw))) throw new Error(i.name+" 必须为安全整数");
+      if ((i.type === "number" || i.type === "integer") && !Number.isFinite(Number(raw))) {
         toast(`参数 ${i.name} 要填数字，现在填的是「${raw}」`, "err");
         return;
       }
@@ -618,12 +623,18 @@ function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
         </div>
       </Field>
 
+      <div className="flow-section">
+        <strong>执行上下文</strong>
+        <span className="mono">{cap.target_type}.{cap.key} → {ref || "未指定实例"}</span>
+        {cap.description && <p>{cap.description}</p>}
+        {cap.contract && Object.keys(cap.contract).length>0 && <Collapsible label="查看执行契约"><ValueView value={cap.contract}/></Collapsible>}
+      </div>
       {typed.length === 0 && <p className="muted">这个能力不需要参数。</p>}
       {typed.map(i => (
         <Field key={i.name} label={i.name} hint={i.type === "number" ? "数值" : i.type === "boolean" ? "true / false" : "文本"}>
           {i.type === "boolean" ? (
-            <Select value={args[i.name] ?? "true"} onChange={e => setArgs(a => ({ ...a, [i.name]: e.target.value }))}>
-              <option value="true">是</option><option value="false">否</option>
+            <Select value={args[i.name] ?? ""} onChange={e => setArgs(a => ({ ...a, [i.name]: e.target.value }))}>
+              <option value="">未指定</option><option value="true">是</option><option value="false">否</option>
             </Select>
           ) : (
             <TextInput type={i.type === "number" || i.type === "integer" ? "number" : "text"}
