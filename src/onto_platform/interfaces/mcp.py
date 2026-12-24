@@ -12,6 +12,8 @@ Optional dependency: ``pip install "onto-platform[mcp]"``.
 from __future__ import annotations
 
 import functools
+import hashlib
+import inspect
 import json
 import os
 from typing import Any
@@ -26,10 +28,52 @@ _READ_TOOLS = (
     "evidence_get", "rules_evaluate", "rules_recommend", "diagnostics_get",
     "lineage_get", "applications_list", "app_query_run", "app_page_preview",
     "metric_evaluate", "ask", "capability_list", "capability_describe",
+    "platform_schema", "platform_read",
     "workspace_describe", "workspace_find", "workspace_get",
     "workspace_related", "workspace_ask",
 )
-_WRITE_TOOLS = ("capability_invoke", "agent_run")
+_WRITE_TOOLS = ("platform_manage", "capability_invoke", "agent_run")
+
+# Platform use-case domains exposed through the administration manager.  They
+# are the public business-management surfaces, not the in-process dispatcher,
+# verifier, controller or event log internals (those have dedicated read tools
+# where they are safe).
+_ADMIN_DOMAINS = (
+    "workspaces", "ontologies", "data", "capabilities", "applications",
+    "rules", "business_metrics", "business_events", "releases", "state",
+    "objectives", "workflow", "standards", "eval_sets", "digital_twin",
+    "security", "organization", "llm_config", "exports", "webhooks", "event_schemas",
+    "event_bridges", "async_tasks", "plugin_sandbox",
+)
+_BLOCKED_ADMIN_ACTIONS = {
+    # Dedicated tools add stricter gates (write intent + idempotency).
+    ("capabilities", "invoke"),
+    ("applications", "run_agent"),
+    # Framework plumbing, not an action.
+    ("organization", "clock"),
+    ("organization", "id_factory"),
+    ("organization", "principal_with_org"),
+    ("eval_sets", "bind_platform"),
+    ("async_tasks", "scheduler"),
+    ("async_tasks", "restore"),
+    ("event_bridges", "dispatch"),
+    ("event_bridges", "transform"),
+    ("webhooks", "dispatch_webhooks"),
+    ("webhooks", "transport"),
+    ("webhooks", "mask_event"),
+    # Passes a different actor into the read (HTTP applies its own gate).
+    ("security", "list_groups"),
+}
+_BLOCKED_ADMIN_PARAMETERS = {"provider", "platform"}
+_READ_ACTION_PREFIXES = (
+    "list", "get", "describe", "preview", "diagnose", "impact", "lint",
+    "analyze", "recommend", "simulate", "versions", "diff_", "policy",
+    "policies", "roles", "scopes", "bindings", "groups", "relations",
+    "decisions", "decision", "canary_check", "check_canary", "export",
+    "overview", "detail", "report", "trace_matrix", "publish_check",
+    "summary", "status", "find", "filter_objects", "query_objects",
+    "dry_run", "validate_blueprint", "snapshot", "tree", "attributes_for",
+)
 
 _HINTS = {
     "access_denied": "使用具有权限的 actor，或请工作空间所有者授权；不要换 admin 重试。",
@@ -227,8 +271,9 @@ def build_server(platform: Platform | None = None, workspace_id: str = "",
             "features": [
                 "ontology.describe", "objects.query", "rules.evaluate",
                 "evidence", "diagnostics", "lineage", "applications",
-                "business_metrics", "ask",
-            ] + (["capability.write", "agent.run"] if enable_write else []),
+                "business_metrics", "ask", "platform.read", "platform.schema",
+            ] + (["platform.manage", "capability.write", "agent.run"]
+                 if enable_write else []),
             "write_enabled": enable_write,
             "tool_scopes": {
                 "read": list(_READ_TOOLS),
@@ -297,6 +342,137 @@ def build_server(platform: Platform | None = None, workspace_id: str = "",
                 "updated_at": app.get("updated_at"),
             })
         return out
+
+    def _admin_object(domain: str):
+        if domain not in _ADMIN_DOMAINS:
+            raise ValidationError(
+                "unknown admin domain; use platform_schema for the list")
+        obj = getattr(platform, domain, None)
+        if obj is None:
+            raise NotFoundError(f"admin domain {domain!r} is not available")
+        return obj
+
+    def _admin_action_names(domain: str) -> list[str]:
+        obj = _admin_object(domain)
+        names: list[str] = []
+        for name in dir(obj):
+            if name.startswith("_") or (domain, name) in _BLOCKED_ADMIN_ACTIONS:
+                continue
+            value = getattr(obj, name)
+            if not callable(value) or isinstance(value, type):
+                continue
+            try:
+                inspect.signature(value)
+            except (TypeError, ValueError):
+                continue
+            names.append(name)
+        return sorted(names)
+
+    def _is_read_action(action: str) -> bool:
+        return action.startswith(_READ_ACTION_PREFIXES)
+
+    def _admin_argument_specs(domain: str, action: str) -> list[dict]:
+        obj = _admin_object(domain)
+        fn = getattr(obj, action)
+        arguments = []
+        for name, parameter in inspect.signature(fn).parameters.items():
+            if name in ("workspace_id", "actor") \
+                    or name in _BLOCKED_ADMIN_PARAMETERS:
+                continue
+            item = {"name": name,
+                    "required": parameter.default is inspect.Parameter.empty}
+            if not item["required"]:
+                try:
+                    json.dumps(parameter.default)
+                    item["default"] = parameter.default
+                except (TypeError, ValueError):
+                    item["default"] = str(parameter.default)
+            arguments.append(item)
+        return arguments
+
+    def _admin_schema(domain: str | None) -> dict:
+        if domain is not None:
+            actions = _admin_action_names(domain)
+            return {"domain": domain, "actions": {
+                name: {"read_only": _is_read_action(name),
+                       "arguments": _admin_argument_specs(domain, name)}
+                for name in actions}}
+        domains = {}
+        available = []
+        for name in _ADMIN_DOMAINS:
+            if getattr(platform, name, None) is None:
+                continue
+            actions = _admin_action_names(name)
+            available.append(name)
+            domains[name] = {
+                "read_actions": [a for a in actions if _is_read_action(a)],
+                "write_actions": [a for a in actions
+                                  if not _is_read_action(a)],
+            }
+        return {"domains": domains,
+                "usage": "platform_schema(domain=...) for action arguments; "
+                         "platform_read for read_only actions; platform_manage "
+                         "requires confirm=true and idempotency_key for writes"}
+
+    def _admin_guard(domain: str, action: str) -> None:
+        """Replicate the few HTTP-layer guards that their usecases omit."""
+        if domain == "organization" and action in {
+                "tree", "list_units", "get_unit", "attributes_for"}:
+            platform.ctx.require_action(actor, _wid(), "security.read")
+        elif domain == "async_tasks" and action == "list_tasks":
+            platform.ctx.require_action(actor, _wid(), "security.read")
+        elif domain == "async_tasks" and action == "run_now":
+            platform.ctx.require_action(actor, _wid(), "security.manage")
+
+    def _call_admin_action(domain: str, action: str,
+                           payload: dict | None) -> Any:
+        payload = payload or {}
+        if not isinstance(payload, dict):
+            raise ValidationError("payload must be an object")
+        _admin_guard(domain, action)
+        obj = _admin_object(domain)
+        if action not in _admin_action_names(domain):
+            raise ValidationError(
+                f"unknown action {action!r} for {domain}; use platform_schema")
+        fn = getattr(obj, action)
+        signature = inspect.signature(fn)
+        allowed = {
+            name for name in signature.parameters
+            if name not in ("workspace_id", "actor")
+            and name not in _BLOCKED_ADMIN_PARAMETERS
+        }
+        unknown = sorted(set(payload) - allowed)
+        if unknown:
+            raise ValidationError(
+                f"unknown arguments for {domain}.{action}: "
+                + ", ".join(unknown))
+        kwargs = {}
+        missing = []
+        for name, parameter in signature.parameters.items():
+            if name == "workspace_id":
+                kwargs[name] = _wid()
+            elif name == "actor":
+                kwargs[name] = actor
+            elif name in _BLOCKED_ADMIN_PARAMETERS:
+                continue
+            elif name in payload:
+                kwargs[name] = payload[name]
+            elif parameter.default is inspect.Parameter.empty:
+                missing.append(name)
+        if missing:
+            raise ValidationError(
+                f"missing arguments for {domain}.{action}: "
+                + ", ".join(missing))
+        return fn(**kwargs)
+
+    def _mutation_receipt(domain: str, action: str, payload: dict,
+                          key: str) -> tuple[str, str]:
+        scope = json.dumps({"workspace": _wid(), "actor": actor,
+                            "domain": domain, "action": action, "key": key},
+                           sort_keys=True, ensure_ascii=False)
+        digest = hashlib.sha256(json.dumps(
+            payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        return "mcp_" + hashlib.sha256(scope.encode("utf-8")).hexdigest()[:28], digest
 
     def _data_objects_page(result: dict) -> dict:
         return {
@@ -574,7 +750,87 @@ def build_server(platform: Platform | None = None, workspace_id: str = "",
             "idempotency_required": True,
         })
 
+    @mcp.tool(annotations=READ)
+    @_safe
+    def platform_schema(domain: str | None = None) -> Any:
+        """Discover administration domains, available actions and their arguments.
+
+        Call with no domain for read/write action lists; call with a domain
+        (for example "ontologies") for argument names, required flags and
+        defaults. `read_only` marks actions usable through platform_read.
+        """
+        return _ok(_admin_schema(domain))
+
+    @mcp.tool(annotations=READ)
+    @_safe
+    def platform_read(domain: str, action: str,
+                      payload: dict | None = None) -> Any:
+        """Run a read-only platform use case discovered through platform_schema.
+
+        Mutating actions are rejected here; use platform_manage with explicit
+        confirmation and an idempotency key.
+        """
+        if not _is_read_action(action):
+            raise ValidationError(
+                f"{domain}.{action} is not a read-only action; "
+                "use platform_manage with confirm=true and an idempotency_key")
+        return _ok(_call_admin_action(domain, action, payload))
+
     if enable_write:
+        @mcp.tool(annotations=WRITE)
+        @_safe
+        def platform_manage(domain: str, action: str,
+                            payload: dict | None = None,
+                            confirm: bool = False,
+                            idempotency_key: str = "") -> Any:
+            """Run any platform management action with confirm + idempotency for writes.
+
+            Use platform_schema for domains/actions/arguments. Read-only
+            actions (for example rules.list) need neither confirm nor a key.
+            Mutating actions require explicit user confirmation, confirm=true
+            and a fresh idempotency_key; the same key replays the prior result.
+            """
+            if _is_read_action(action):
+                return _ok(_call_admin_action(domain, action, payload))
+            if not confirm:
+                return _result(_failure(
+                    "confirmation_required",
+                    f"{domain}.{action} is a write. Ask the user to confirm "
+                    "target, arguments and expected effect, then call with "
+                    "confirm=true and an idempotency_key.",
+                    hint="No mutation was made.",
+                ))
+            key = (idempotency_key or "").strip()
+            if not key:
+                return _result(_failure(
+                    "idempotency_key_required",
+                    "a mutating platform_manage call requires idempotency_key",
+                    hint="Reuse the same key only for the same request; "
+                         "use a new key for a new intent.",
+                ))
+            record_id, digest = _mutation_receipt(
+                domain, action, payload or {}, key)
+            existing = platform.ctx.repo.get(
+                "mcp_operation", _wid(), record_id)
+            if existing is not None:
+                if existing.get("request_digest") != digest:
+                    raise ValidationError(
+                        "this idempotency_key was already used for a different "
+                        "request; use a new key for a new intent")
+                return _ok(existing.get("result"), evidence={
+                    "idempotent_replay": True},
+                    warnings=["idempotent replay: prior result returned, "
+                              "the action was not executed again"])
+            result = _call_admin_action(domain, action, payload)
+            with platform.ctx.transaction():
+                platform.ctx.repo.put("mcp_operation", _wid(), record_id, {
+                    "id": record_id, "workspace_id": _wid(),
+                    "actor": actor, "domain": domain, "action": action,
+                    "idempotency_key": key, "request_digest": digest,
+                    "result": result, "created_at": platform.ctx.clock(),
+                })
+            return _ok(result)
+
         @mcp.tool(annotations=WRITE)
         @_safe
         def capability_invoke(function: str, target: str | None = None,

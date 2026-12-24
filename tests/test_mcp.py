@@ -92,11 +92,14 @@ def test_default_read_surface_is_context_bound_and_has_no_write_tools(read_serve
         "evidence_get", "rules_evaluate", "rules_recommend",
         "diagnostics_get", "lineage_get", "applications_list", "app_query_run",
         "app_page_preview", "metric_evaluate", "ask", "capability_list",
-        "capability_describe", "workspace_describe", "workspace_find",
+        "capability_describe", "platform_schema", "platform_read",
+        "workspace_describe", "workspace_find",
         "workspace_get", "workspace_related", "workspace_ask",
     }
     assert required <= set(by_name)
+    assert len(by_name) == 26
     assert "capability_invoke" not in by_name and "agent_run" not in by_name
+    assert "platform_manage" not in by_name
     assert all(tool.annotations.readOnlyHint is True for tool in tools)
     for tool in tools:
         props = (tool.inputSchema or {}).get("properties") or {}
@@ -174,7 +177,7 @@ def test_viewer_cannot_write_even_when_write_tools_are_enabled(platform,
     server = build_server(platform=platform, workspace_id=workspace_id,
                           actor="bob", enable_write=True)
     names = {tool.name for tool in asyncio.run(server.list_tools())}
-    assert {"capability_invoke", "agent_run"} <= names
+    assert {"platform_manage", "capability_invoke", "agent_run"} <= names
     payload, error = _call(server, "capability_invoke", {
         "function": "Vehicle.recharge", "target": "Vehicle/V001",
         "args": {"amount": 10}, "idempotency_key": "viewer-attempt"})
@@ -353,7 +356,7 @@ def test_stdio_entrypoint_completes_a_real_mcp_handshake(tmp_path):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 tools = await session.list_tools()
-                assert len(tools.tools) == 24
+                assert len(tools.tools) == 26
                 result = await session.call_tool("platform_describe", {})
                 assert result.isError is False
                 assert result.structuredContent["ok"] is True

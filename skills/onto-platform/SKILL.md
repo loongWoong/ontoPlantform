@@ -91,6 +91,25 @@ timeouts or unknown outcomes.
 - `metric_evaluate(key, version?, at?)` → value, groups, included/null/outside
   window counts and version; never quote a metric without these.
 
+### D. Administer the platform (editor/owner, write-enabled server)
+
+Use `platform_schema()` to discover the current admin domains/actions and
+`platform_schema(domain="...")` for argument specs. `platform_read` only runs
+read-only actions; `platform_manage` runs any listed action. For a mutation:
+show the user domain/action, target, exact payload and expected change, wait for
+explicit agreement, then call
+`platform_manage(domain, action, payload, confirm=true, idempotency_key="...")`.
+Reuse the same key only for the same payload to get the stored replay; never
+set `confirm=true` on your own. `platform_manage` is not an arbitrary HTTP
+proxy it dispatches only to the live whitelist from `platform_schema`.
+
+Typical admin flows live in
+[admin-operations.md](references/admin-operations.md): ontology/data changes,
+applications, rules/metrics, security policies, releases, integrations and
+the admin guardrails. Dedicated strict-gate tools still win where present
+(`capability_invoke`, `agent_run`, `rules_evaluate`, `metric_evaluate`,
+`app_query_run`).
+
 ## MCP adapter v1
 
 The adapter (`src/onto_platform/interfaces/mcp.py`) binds one workspace and one
@@ -107,6 +126,12 @@ structure (or parse the text JSON) before answering. Tools have no `actor` or
 `workspace_id` arguments. For a protected write, if `capability_invoke` is not
 listed, use HTTP `/invoke` with the real actor and `idempotency_key`; never
 switch to an admin identity to make it appear.
+
+With `--enable-write`, the server also exposes `platform_manage` for every
+domain/action in `platform_schema`; its writes require `confirm=true` and a
+fresh `idempotency_key`. `platform_schema`/`platform_read` remain read-only
+controls. Mutation receipts (`mcp_operation`) make same-key same-payload calls
+return the previous result instead of executing twice.
 
 If MCP is not connected, use HTTP. The base URL is `ONTO_PLATFORM_URL` or
 `http://127.0.0.1:8000`; see `references/platform-capability-map.md` for route names and
@@ -131,3 +156,4 @@ Read only the reference you need:
 | [platform-capability-map.md](references/platform-capability-map.md) | the actual platform feature map and read/write routes |
 | [mcp-tool-contract.md](references/mcp-tool-contract.md) | implemented MCP tools, inputs, returns, errors, resources |
 | [playbooks.md](references/playbooks.md) | step-by-step object, rule, action, metric and failure flows |
+| [admin-operations.md](references/admin-operations.md) | full admin domain/action catalogue, confirmation and idempotency workflow |

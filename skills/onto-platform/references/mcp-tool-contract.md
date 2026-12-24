@@ -9,9 +9,9 @@ current workspace's scopes and whether write tools are enabled.
 - One server connection is bound to **one workspace and one actor**. Neither is
   a tool argument. The operator chooses them at launch (`--actor`,
   `--workspace`, or `ONTO_MCP_ACTOR`).
-- **Read-only by default.** `capability_invoke` and `agent_run` are registered
-  only with `--enable-write`; they are still subject to the actor role and the
-  capability contract.
+- **Read-only by default.** `platform_manage`, `capability_invoke` and
+  `agent_run` are registered only with `--enable-write`; they are still subject
+  to the actor role and their contracts.
 - A tool returns MCP `CallToolResult` with `structuredContent`:
   `{ok, data, evidence, page, warnings, error}`. Decode it (or parse the text
   JSON content) before answering. `isError=true` whenever `ok=false`.
@@ -27,12 +27,13 @@ current workspace's scopes and whether write tools are enabled.
   `query_field_mismatch`, `query_source_timeout`, `execution_in_progress`,
   `rate_limited`, `runtime_unavailable`, `connector`, `gate_failed`, `invariant`,
   `compilation`, `internal`. `capability_invoke` may add `execution_unknown`
-  (`status=unknown`) or `execution_failed`.
+  (`status=unknown`) or `execution_failed`; `platform_manage` adds
+  `confirmation_required` and `idempotency_key_required`.
 - Do not read an empty result as "no data" until you distinguish
   `query_not_configured`, `access_denied`, timeout and field mismatch from a real
   empty answer. Do not retry when `retryable=false`.
 
-## 2. Implemented read tools (24 names include compatibility aliases)
+## 2. Implemented read tools (26 names include compatibility aliases)
 
 ### Discovery
 
@@ -72,6 +73,40 @@ current workspace's scopes and whether write tools are enabled.
 |---|---|---|
 | `capability_list` | `target_type?` | published capabilities: id, function, name, target_type, description, risk, requires_confirmation |
 | `capability_describe` | `function` | inputs, contract (preconditions/postconditions/effects), risk, `requires_confirmation`, `idempotency_required`; never implementation source |
+
+### Administration discovery/read (always present)
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `platform_schema` | `domain?` | no domain: each admin domain's `read_actions`/`write_actions`; a domain: per-action `read_only` + argument names, required flags, defaults |
+| `platform_read` | `domain`, `action`, `payload?` | result of one `read_only` admin action; mutating actions are rejected |
+
+`platform_schema` is a live catalogue of public platform use cases. It covers
+workspaces, ontology, data, capabilities (excluding invoke), applications,
+rules, metrics, events, releases, state, objectives, workflow, standards,
+eval sets, digital twin, security, organization, LLM config, exports,
+webhooks, event schemas/bridges, async tasks and plugin sandbox. Domain
+actions/signatures are authoritative over prose ever becoming stale.
+
+### `platform_manage` (write-enabled server only)
+
+Arguments: `domain`, `action`, `payload?` (dict matching the schema),
+`confirm=false`, `idempotency_key=""`. It dispatches **only** to listed
+use-case actions; unknown domains/actions/arguments are rejected. Workspace and
+actor are injected from the connection; putting them in payload fails.
+
+Read-only actions work without `confirm`/key. Mutating actions return
+`confirmation_required` until called with `confirm=true`, and
+`idempotency_key_required` until a non-empty key is supplied. Same actor+domain+
+action+key with the same payload returns the stored result
+(`evidence.idempotent_replay=true`, warning) instead of running it twice; the
+same key with a different payload is rejected. Only set `confirm=true` after
+explicit user approval of this exact mutation, and never reuse a key for a new
+intent. `capabilities.invoke` and `applications.run_agent` remain blocked here:
+use the dedicated `capability_invoke` / `agent_run` tools.
+
+See [admin-operations.md](admin-operations.md) for the current domain/action
+catalogue and safe sequence.
 
 ## 3. Write tools (only with `--enable-write`)
 

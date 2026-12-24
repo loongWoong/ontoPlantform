@@ -741,3 +741,24 @@ python3 tests/manual/plan_probe.py
 - 全量：后端 **1469 passed, 3 skipped**（均为缺 `rdflib` 的跳过项）；前端 115 passed；`pip check` 无依赖冲突；`git diff --check` 通过。
 
 剩余差距：Streamable HTTP 传输与多 workspace 显式切换不在 v1；未对真实远程源做 MCP 超时/取消演练（只用平台错误分类与测试桩）；skill 以仓库目录交付，未安装到某个 DSH profile 的 skills 发现路径。
+
+## 35. 2026-12-25 增量实施记录（MCP 管理面补全）
+
+针对上一轮“不能操作全部功能”的缺口，MCP 增加公开 use-case 的管理调度层，
+同时保留角色、确认、幂等和审计边界：
+
+| 能力 | 实现 |
+|---|---|
+| `platform_schema(domain?)`（只读，始终可用） | 动态列出当前 24 个管理域、77 个 read-classified / 136 个 write-classified action；指定域返回 action 的参数名、必填和默认值。 |
+| `platform_read(domain, action, payload?)`（只读，始终可用） | 仅允许 read-classified action；对 organization 的 tree/list/get 和 async_tasks.list 补上 HTTP 层的 `security.read` 守卫。 |
+| `platform_manage(domain, action, payload?, confirm=false, idempotency_key="")`（仅 `--enable-write`） | 通过 `inspect.signature` 严格匹配参数，连接注入 workspace/actor（payload 中传这些字段会 validation 失败）；未知域/action/参数拒绝；写操作无 `confirm=true` 返回 `confirmation_required`，无 key 返回 `idempotency_key_required`；成功后写 `mcp_operation` 收据，同 actor+domain+action+key 同 payload 重放旧结果（`evidence.idempotent_replay=true`），同 key 改 payload 拒绝。内部/危险路径排除：capabilities.invoke、applications.run_agent、eval bind、async restore/scheduler、webhook/event bridge transport helpers、security.list_groups、org clock/id_factory/principal 等。所有 action 最终走原 use case 的角色和业务校验。 |
+| 覆盖 | 24 域：workspaces、ontologies、data、capabilities、applications、rules、business_metrics、business_events、releases、state、objectives、workflow、standards、eval_sets、digital_twin、security、organization、llm_config、exports、webhooks、event_schemas、event_bridges、async_tasks、plugin_sandbox。涵盖创建/更新/发布/校验/删除/版本/回滚/策略/发布/查询等前一轮列出的管理缺口。 |
+| Skill / 文档 | 新增 [admin-operations.md](skills/onto-platform/references/admin-operations.md)：schema 发现、逐域 action 表、确认-幂等-重放流程与守卫；[SKILL.md](skills/onto-platform/SKILL.md) 增加管理面路径；[mcp-tool-contract.md](skills/onto-platform/references/mcp-tool-contract.md) 与 [mcp-platform-design.md](docs/mcp-platform-design.md) 第 12 节同步更新；README 更新工具描述。 |
+
+### 验证
+
+- `tests/test_mcp_admin.py` **6 项通过**：schema 域/action/参数发现；`platform_read` 只读和 organization 守卫；24 域代表 read 调度；confirm/key/replay/冲突；viewer 经 manager 仍被 usecase 拒绝；actor 不在第二位的 `capabilities.delete` 成功调度且可重放。
+- `tests/test_mcp.py` **12 项通过**（含真实的 MCP stdio client 握手）；`tests/test_mcp_skill_contract.py` **2 项通过**（含新工具和相对链接）。
+- 全量：后端 **1475 passed, 3 skipped**（仅缺 `rdflib`）；前端 115 passed；`pip check` 无冲突；`git diff --check` 通过。
+
+剩余差距：未暴露 identity_directory、SCIM、MFA、break-glass、tenant 管理与低层 dispatcher/verifier/controller/事件日志内部（它们保留各自认证/控制台/HTTP 路径）；`platform_manage` 是域白名单 use-case 调度器，不是任意 HTTP/Python 执行；read/write 分类按 action 名保守推断，少数读语义（rules.evaluate、metric.evaluate、data.test_source 等）走 write 分类，专用只读工具仍可无确认使用；未做 Streamable HTTP/多 workspace 切换；skill 仍以仓库目录形式交付，未安装到 DSH profile。

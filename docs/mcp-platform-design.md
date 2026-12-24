@@ -299,8 +299,9 @@ MCP 不是替代 REST 的第二套 API：
 ## 11. v1 实现记录
 
 - [mcp.py](../src/onto_platform/interfaces/mcp.py)：`build_server(..., actor, enable_write)`；
-  默认 24 个只读工具（含 5 个 `workspace_*` 兼容别名）；`--enable-write`
-  才注册 `capability_invoke` / `agent_run`。`platform_describe` 报告当前
+  默认 26 个只读工具（含 5 个 `workspace_*` 兼容别名和 2 个管理面发现/只读
+  工具）；`--enable-write` 才注册 `platform_manage`、`capability_invoke` /
+  `agent_run`。`platform_describe` 报告当前
   workspace/actor/版本/tool_scopes；所有工具只接收业务参数，没有 actor 参数。
 - 安全：`objects_query`/旧 `workspace_find` 走 `UnifiedObjectQuery`；
   `object_get`/`object_related` 逐对象走 `security.filter_objects`；
@@ -321,4 +322,46 @@ MCP 不是替代 REST 的第二套 API：
   viewer 写被 `access_denied` 拒绝且余额不变、能力合同与幂等重放、规则证据/
   推荐、诊断/血缘、应用查询/页面、指标评估、Resources/Prompts、无模型与
   配置模型的 agent_run，以及通过官方 MCP SDK stdio client 完成 initialize →
-  list_tools（24 个只读工具）→ platform_describe 的真实协议握手。
+  list_tools（26 个只读工具）→ platform_describe 的真实协议握手。
+
+## 12. 2026-12-25 增量：完整管理面（platform_* 工具）
+
+为解决 v1 只能读和调用能力、不能管理定义的问题，增加一个受约束的
+**use-case 调度层**（不是 HTTP 透传、不是任意代码执行）：
+
+- `platform_schema(domain?)`（只读）：动态列出 24 个平台管理域的
+  `read_actions`/`write_actions`；指定域时给出每个 action 的参数、必填和默认值。
+  在种子车辆环境当前快照为 24 域、77 个 read-classified action、136 个
+  write-classified action（含少数读语义但保守归为 write 的 action）。
+  域包括 workspaces、ontologies、data、capabilities（不含 invoke）、
+  applications、rules、business_metrics、business_events、releases、state、
+  objectives、workflow、standards、eval_sets、digital_twin、security、
+  organization、llm_config、exports、webhooks、event_schemas、event_bridges、
+  async_tasks、plugin_sandbox。
+- `platform_read(domain, action, payload?)`（只读）：仅接受分类为 read-only 的
+  action；写 action 直接 validation 拒绝。organization 的 tree/list/get 和
+  async_tasks 的 list 额外执行与 HTTP 相同的 `security.read` 守卫。
+- `platform_manage(domain, action, payload?, confirm=false, idempotency_key="")`
+  （仅 `--enable-write`）：调用参数与 `inspect.signature` 对齐，不允许未知参数；
+  `workspace_id`/`actor` 由连接注入，payload 里传入会被拒绝。写 action 没有
+  `confirm=true` 或没有 `idempotency_key` 分别返回 `confirmation_required`/
+  `idempotency_key_required`，不会产生 mutation。成功写后把结果写入
+  `mcp_operation` 收据；同 actor+domain+action+key 同 payload 返回
+  `evidence.idempotent_replay=true` 的旧结果，同 key 不同 payload 拒绝。
+- 所有 action 最终调用原 use case，角色/生命周期/版本/业务校验不变；viewer
+  通过 editor-only action 仍得 `access_denied`。危险/内部路径不进目录：
+  `capabilities.invoke`、`applications.run_agent`、eval_sets.bind_platform、
+  async scheduler/restore、event bridge transport、webhook transport/mask/
+  dispatch、security.list_groups、organization clock/id_factory/principal 等。
+- 读取分类按 action 名保守判断；`rules.evaluate`、`metric.evaluate`、
+  `data.test_source` 等虽读语义但被归为 write，要求确认；专用只读工具
+  `rules_evaluate`、`metric_evaluate`、`app_query_run` 仍可无确认使用。
+- 测试 [test_mcp_admin.py](../tests/test_mcp_admin.py) 6 项：schema 发现与
+  参数；platform_read 仅读和 organization 守卫；跨 24 域的代表性 read 调度；
+  confirmation/idempotency/replay/冲突；viewer 越权拒绝；actor 参数不在第二位时
+  仍正确注入。
+
+边界：identity_directory、SCIM、MFA、break-glass、tenant 管理与低层
+dispatcher/verifier/controller 等专门集成不在该调度器内；它们继续由各自的
+认证/控制台/HTTP 流量管理。这不是“任意平台 Python 方法都可调用”，而是公开
+use-case 域的白名单调度；新增 action 必须出现于 `platform_schema` 才可调用。
