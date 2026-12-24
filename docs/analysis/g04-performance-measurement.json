@@ -1,0 +1,61 @@
+
+==================================================================
+  Step 1 · 本体：清分结算的概念模型
+==================================================================
+对象 7 / 关系 6 / 术语 13，校验：通过
+已发布 → Kernel Schema
+{
+  "generated_at": "2026-12-24T17:49:53+0800",
+  "large_runtime": {
+    "objects": 5002,
+    "apply_5000_ms": 2913.86,
+    "read_latency": {
+      "n": 5,
+      "avg_ms": 26.58,
+      "p95_ms": 31.09,
+      "max_ms": 31.09
+    }
+  },
+  "multi_hop": {
+    "source_rows_inserted": 1000,
+    "root_rows": 100,
+    "expanded_links": 101,
+    "steps": 3,
+    "cold_latency": {
+      "n": 3,
+      "avg_ms": 3.5,
+      "p95_ms": 4.14,
+      "max_ms": 4.14
+    },
+    "cache_cold_ms": 3.0,
+    "cache_warm_ms": 2.6,
+    "cache_hit_steps_warm": 3,
+    "concurrent_8_workers_16_calls": {
+      "ok": 16,
+      "latency": {
+        "n": 16,
+        "avg_ms": 44.3,
+        "p95_ms": 57.02,
+        "max_ms": 57.02
+      }
+    },
+    "tracemalloc_peak_bytes": 358131,
+    "peak_before_bytes": 0
+  },
+  "materialized_vs_virtual": {
+    "equal": true,
+    "runtime_count": 2,
+    "virtual_count": 2,
+    "external_digest": "sha256:0639bcff77d7bf7c14207730ac9de93ca21eea5275db4a336ba8f4af772a3089",
+    "sample_refs": [
+      "Vehicle/V001",
+      "Vehicle/V002"
+    ]
+  },
+  "rusage_maxrss": 72089600,
+  "recommendations": {
+    "path": "prefer materialized runtime for repeated wide scans / multi-hop reads when stale data is acceptable; prefer the external plan for narrow/fresh queries",
+    "cache": "enable cache_seconds up to 30 for repeated identical read-only scans, cap 300, watch source changes/revision",
+    "auto_materialize": "schedule a projection refresh when the same external multi-hop plan is requested repeatedly and source freshness allows; compare runtime and virtual key/property sets before cutting over"
+  }
+}

@@ -9,6 +9,8 @@ export interface PropertySpec {
   name: string; type: string; description?: string;
   required?: boolean; enum?: unknown[]; minimum?: number | null; maximum?: number | null;
   unique?: boolean; unit?: string; precision?: number | null; default?: unknown; temporal?: string;
+  /** 只读派生表达式；读取时基于同对象其他属性计算。 */
+  derived?: string;
 }
 export interface ObjectTypeSpec {
   name: string; description: string; properties: Record<string, PropertySpec>;
@@ -37,6 +39,24 @@ export interface Ontology {
   objects: Record<string, ObjectTypeSpec>;
   relations: Record<string, RelationSpec>;
   vocabulary: Record<string, VocabTerm>;
+}
+export interface OntologyImpact {
+  workspace_id: string; ontology_id: string; draft_version: number;
+  base_version: number | null; baseline: boolean; compatible: boolean;
+  problems: string[]; validation_errors: string[]; can_publish: boolean;
+  changes: {
+    objects_added: string[]; objects_removed: string[];
+    objects_changed: {object: string; fields: string[]}[];
+    properties_added: string[]; properties_removed: string[];
+    properties_changed: {path: string; fields: string[];
+      before: Record<string, unknown>; after: Record<string, unknown>}[];
+    relations_added: string[]; relations_removed: string[];
+    relations_changed: {relation: string; fields: string[]}[];
+    ontology_fields_changed: string[]; counts: Record<string, number>;
+  };
+  migration_plan: {problem: string; action: string}[];
+  runtime_impact: {violation_count: number;
+    violations: {ref: string; problems: string[]}[]; needs_allow_breaking: boolean};
 }
 /** PATCH /ontology 的请求：至少给一个字段，只允许在草稿上改。 */
 export interface OntologyMetaUpdate { name?: string; description?: string; profile?: string }
@@ -95,6 +115,52 @@ export interface PreviewResult {
   columns?: string[];
   rows: Record<string, unknown>[];
 }
+export interface DataSourceDiagnosticColumn {
+  name: string; type: string; non_null: number; null_count: number;
+}
+export interface DataSourceDiagnosticAsset {
+  name: string; ok: boolean; error?: string; row_count: number;
+  columns: string[];
+  column_types: Record<string, string>;
+  column_details: DataSourceDiagnosticColumn[];
+  null_counts: Record<string, number>;
+  samples: Record<string, unknown[]>;
+  sample_rows: Record<string, unknown>[];
+}
+export interface DataSourceDiagnosticBinding {
+  kind: string;
+  id?: string; name?: string; status: string;
+  executed_success?: boolean; bound_assets?: string[];
+  last_run?: {
+    id?: string; status?: string; finished_at?: string; checked_at?: string;
+    error?: string | null; objects_upserted?: number; links_asserted?: number;
+  } | null;
+  issues?: { severity: string; code: string; message: string }[];
+  quality?: {
+    mapped_rows: number; missing_ids: number; duplicate_ids: number;
+    null_counts: Record<string, number>;
+  };
+  app_id?: string; alias?: string; revision?: string;
+}
+export interface DataSourceDiagnostic {
+  source: { id: string; name: string; kind: string };
+  tested_at: string;
+  connection: { ok: boolean; kind: string; tested_at?: string; error?: string };
+  states: { configured: boolean; bound: boolean; executed_success: boolean };
+  assets: DataSourceDiagnosticAsset[];
+  field_changes: {
+    asset: string; baseline: boolean; added: string[]; removed: string[];
+    type_changes: { column: string; before: string; after: string }[];
+  }[];
+  bindings: DataSourceDiagnosticBinding[];
+  read_plans: DataSourceDiagnosticBinding[];
+  read_only: null | {
+    ok: boolean; checked_assets: number; runtime_unchanged: boolean;
+    before: Record<string, number> | null; after: Record<string, number> | null;
+  };
+  issues: { kind: string; severity: string; message: string }[];
+  previous_snapshot: boolean;
+}
 export interface ObjectMapping { asset: string; object_type: string; id_field: string; filter?: Record<string, unknown>; fields: { source_field: string; property: string }[] }
 export interface RelationMapping { asset: string; relation: string; source_field: string; target_field: string }
 export interface Projection {
@@ -111,12 +177,21 @@ export interface Projection {
   created_at?: string;
   updated_at?: string;
 }
-export interface CapabilityInput { name: string; type: string; description?: string }
+export interface CapabilityInput {
+  name: string; type: string; description?: string;
+  /** 缺省 true；保留旧接口“所有已声明参数都必填”的语义。 */
+  required?: boolean;
+  enum?: unknown[]; minimum?: number | string | null; maximum?: number | string | null;
+  /** object_ref 参数可限定引用类型。 */
+  object_type?: string | null;
+}
 export interface Capability {
   id: string; key: string; name: string; target_type: string; description: string;
   inputs: CapabilityInput[]; implementation: { kind: string; [k: string]: unknown };
   /** 执行契约：pre/postconditions、effects、idempotent、compensate；空对象表示没声明。 */
   contract?: Record<string, unknown>;
+  /** high 需要两次确认；服务端只接受 normal / high。 */
+  risk?: "normal" | "high" | string;
   lifecycle: Lifecycle;
   workspace_id?: string; created_at?: string; updated_at?: string;
 }
@@ -126,6 +201,7 @@ export interface CapabilityUpdate {
   inputs?: CapabilityInput[]; implementation?: Record<string, unknown>;
   /** 传 {} 表示清空契约。 */
   contract?: Record<string, unknown>;
+  risk?: "normal" | "high";
 }
 /** 发布能力同时切一个新发布版本（与能力的发布语义一致）。 */
 export interface CapabilityPublishResult {
@@ -136,6 +212,7 @@ export interface CapabilityPublishResult {
 }
 /** 平台智能视图桥：真实工作空间 → 本体编译器 → iframe 运行时。 */
 export interface SmartUiMeta {
+  actorRole?: string;
   ready: boolean;
   reason?: string;
   guidance?: string[];
@@ -404,7 +481,7 @@ export interface LlmCheckResult {
 /** AI 生成台：一条生成记录（轮询到 succeeded/failed/cancelled/interrupted 为止）。 */
 export type UiGenerationStatus =
   | "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted";
-export type UiGenerationMode = "llm" | "rule" | "fallback" | "deterministic";
+export type UiGenerationMode = "llm" | "rule" | "fallback" | "deterministic" | "local";
 
 export interface UiGenerationStep {
   key: "context" | "propose" | "adjudicate" | "compile" | "ready" | string;
@@ -499,7 +576,7 @@ export interface UiGeneration extends UiGenerationSummary {
   blueprint: {
     name?: string; displayName?: string; description?: string;
     context?: { object?: string; goal?: string; focus?: { key: string; value: string } };
-    views?: { perspective: string; title?: string }[];
+    views?: { perspective: string; title?: string; options?: Record<string, unknown> }[];
     actions?: string[];
   } | null;
   context: Record<string, unknown>;
@@ -535,6 +612,16 @@ export interface UiGenerationDetail extends UiGeneration {
   lineage?: UiGenerationSummary[];
   /** 有父版本且两版都有蓝图时才有；首个版本没有。 */
   diff?: UiGenerationDiff;
+}
+export interface SmartUiLocalEditPatch {
+  perspective: string;
+  title?: string;
+  options?: Record<string, unknown>;
+}
+export interface SmartUiLocalEditPreview {
+  dry_run: true;
+  diff: UiGenerationDiff;
+  blueprint: NonNullable<UiGeneration["blueprint"]>;
 }
 
 /** GET /smart-ui/generations 的过滤/分页参数（与后端 list_generations 对齐）。 */
@@ -623,10 +710,69 @@ export interface Todo {
   created_at: string; updated_at: string; resolved_at: string | null;
   resolved_by?: string | null; evidence?: string | null;
 }
+export interface BusinessMetricDefinition {
+  id: string; workspace_id?: string; key: string; name: string; description: string;
+  object_type: string; aggregation: "count" | "sum" | "avg" | "min" | "max" | string;
+  field: string | null; unit: string; precision: number; dimensions: string[];
+  time_field: string | null; window_seconds: number | null;
+  null_handling: "skip" | "zero" | string; version: number;
+  created_by?: string; created_at?: string; updated_at?: string;
+}
+export interface BusinessMetricGroup {
+  group: Record<string, unknown>; value: number | null; rows: number;
+  included_values: number; null_values: number; invalid_values: number;
+}
+export interface BusinessMetricEvaluation {
+  value: number | null; groups: BusinessMetricGroup[]; rows_total: number;
+  rows_considered: number; rows_excluded_window: number; rows_missing_time: number;
+  rows_invalid_time: number; included_values: number; null_values: number;
+  invalid_values: number; computed_at: string; read_at: string; formula: string;
+  unit: string; precision: number; version: number; object_type: string;
+  aggregation: string; field: string | null; dimensions: string[];
+  null_handling: string; definition: BusinessMetricDefinition;
+  window: { field: string; seconds: number; start: string; end: string; inclusive_end: boolean } | null;
+}
+export interface LineageSource {
+  projection_id: string; projection_name: string;
+  datasource_id: string; datasource_name: string; source_kind: string;
+  asset: string; id_field: string; mapping_filter: Record<string, unknown>;
+  exclude_missing_id?: boolean | null;
+  fields: { property: string; source_field: string; masked: boolean }[];
+  last_run: {
+    id: string; status: string; finished_at?: string | null;
+    started_at?: string | null; actor?: string;
+  } | null;
+}
+export interface LineageResult {
+  kind: "property" | "metric";
+  target: {
+    object_type: string; object_label?: string; property: string | null;
+    property_schema?: Record<string, unknown> | null;
+    key?: string; name?: string; version?: number;
+  };
+  definition?: BusinessMetricDefinition;
+  evaluation?: BusinessMetricEvaluation;
+  masked: boolean; masked_fields: string[];
+  sources: LineageSource[];
+  conditions: Record<string, unknown>;
+  read_time: {
+    metadata_read_at?: string; source_read_at?: string | null;
+    computed_at?: string; read_at?: string;
+  };
+  notes: string[];
+  metrics?: {
+    key: string; name: string; version: number; aggregation: string;
+    field: string | null; unit: string; precision: number;
+    dimensions: string[]; time_field: string | null;
+    window_seconds: number | null; null_handling: string;
+  }[];
+}
 export interface Application {
   id: string; name: string; description: string; lifecycle: Lifecycle;
+  lineage_id?: string;
   views: Record<string, AppView>; queries: Record<string, AppQuery>;
   agents: AppAgent[]; capabilities: string[];
+  pages?: AppPage[];
   objective?: ObjectiveSpec;
   /** Studio 发布时附带的生成快照；只描述呈现，不改 views/queries。
    *  现在会持久化蓝图与程序本身，生成记录清理后应用仍可渲染。 */
@@ -643,6 +789,35 @@ export interface Application {
     engine_version?: string | null;
   };
   created_at?: string; updated_at?: string;
+}
+export interface AppPageParameter {
+  name: string; label: string; type: "string" | "number" | "integer" | "boolean" | "date" | string;
+  required: boolean; default?: string | number | boolean | null;
+}
+export interface AppPageComponent {
+  id: string; kind: string; view: string; title: string; limit: number;
+  filters: Record<string, unknown>;
+}
+export interface AppPageLink {label: string; page: string; params: Record<string, string>}
+export interface AppPage {
+  id: string; title: string; description: string;
+  parameters: AppPageParameter[]; components: AppPageComponent[]; links: AppPageLink[];
+}
+export interface AppPagePreview {
+  application_id: string; page: AppPage; params: Record<string, unknown>;
+  as_actor: string; lifecycle: Lifecycle; published: boolean;
+  components: {
+    id: string; kind: string; view: string; title: string; object_type: string;
+    filters: Record<string, unknown>; objects: Obj[]; total: number;
+    truncated: boolean; meta: Record<string, unknown> | null;
+  }[];
+  links: {label: string; page: string; params: Record<string, unknown>}[];
+  evaluated_at: string;
+}
+export interface AppVersionSummary {
+  id: string; application_id: string; version: number; created_at: string;
+  actor: string; note: string; name: string; lifecycle: string;
+  view_count: number; query_count: number; page_count: number;
 }
 export interface Obj { read_only?:boolean; type: string; id: string; properties: Record<string, unknown> }
 export interface ChangeEvent { seq: number; ts: string; source: string; function?: string; changes: Record<string, unknown>[] }
@@ -734,6 +909,63 @@ export interface WorkspaceMetrics {
   slo?: SloReport;
   data_quality?: WorkspaceDataQuality;
   last_projection: { projection_id?: string; status?: string; watermark?: number | null; finished_at?: string; checked_at?: string } | null;
+}
+export interface DiagnosticLatency {
+  samples: number; avg_ms: number | null; max_ms: number | null; p95_ms: number | null;
+}
+export interface DiagnosticStep {
+  object_type: string; source_id: string; source_name: string; kind: string;
+  asset: string; operation: string; path: string[]; limit?: number;
+  rows?: number | null; elapsed_ms?: number | null; read_at?: string | null;
+  cache_hit?: boolean | null;
+}
+export interface DiagnosticQueryFailure {
+  ts: string; actor: string; application_id: string; application_name: string;
+  alias: string; error_code?: string; error_type?: string; retryable?: boolean;
+  duration_ms?: number | null; revision?: string; trace_id?: string;
+  failure_step?: DiagnosticStep | null; diagnosis?: string;
+}
+export interface DiagnosticSourceRequest {
+  ts: string; trace_id: string; application_id: string; application_name: string;
+  alias: string; path: string[]; object_type: string; source_id: string;
+  source_name: string; kind: string; asset: string; operation: string;
+  rows?: number | null; elapsed_ms?: number | null; read_at?: string | null;
+  cache_hit?: boolean; truncated?: boolean;
+}
+export interface DiagnosticActionFailure {
+  execution_id: string; record_id: string; function: string; target: string | null;
+  actor: string; status: string; attempt?: number; started_at?: string;
+  finished_at?: string; duration_ms?: number | null; error: string;
+  retryable?: boolean | null;
+}
+export interface DiagnosticProjectionFreshness {
+  projection_id: string; projection_name: string; datasource_id: string;
+  datasource_name: string; last_run_id?: string | null; last_status: string;
+  last_finished_at?: string | null; last_success_at?: string | null;
+  age_seconds: number | null; stale: boolean; reason: string;
+}
+export interface WorkspaceDiagnostic {
+  workspace_id: string; generated_at: string; window_seconds: number;
+  query: {
+    total: number; failed: number; latency: DiagnosticLatency;
+    source_requests: DiagnosticSourceRequest[]; source_request_count: number;
+    recent_failures: DiagnosticQueryFailure[]; timeout_count: number;
+    latest_timeout: DiagnosticQueryFailure | null;
+  };
+  rules: {
+    total: number; evaluated_objects: number; evaluated_rules: number;
+    violations: number; latency: DiagnosticLatency;
+    latest: { ts: string; target: string; detail: Record<string, unknown> } | null;
+  };
+  actions: {
+    total: number; statuses: Record<string, number>; latency: DiagnosticLatency;
+    failures: DiagnosticActionFailure[]; failure_count: number;
+  };
+  data_freshness: {
+    projections: DiagnosticProjectionFreshness[];
+    latest_external_read_at: string | null; latest_change_seq: number;
+  };
+  drill: { timeout: DiagnosticQueryFailure | null; guidance: string };
 }
 export interface SloIndicator {
   value: number | null;
@@ -1107,23 +1339,113 @@ export interface AgentRun {
   failed_predicates?: string[];
   evidence?: Record<string, unknown> | null;
   budget_used?: Record<string, unknown> | null;
+  context?: {
+    refs: {ref: string; status: string; object_type?: string; object_id?: string}[];
+    sets: {app_id: string; alias: string; status: string; returned?: number;
+      error?: string; param_keys?: string[]}[];
+  };
+  tool_calls?: {index: number; tool: string; args: Record<string, unknown>;
+    ok: boolean; error: string}[];
 }
 export interface PlanSummary {
   app_id: string; alias: string; allowed: boolean; revision: string; allow_agent?: boolean;
+  object_type?: string;
   inputs: { name: string; property: string; op: string; type: string }[];
   targets: string[]; window_days?: number;
 }
 export interface QueryCatalog {
   objects: Ontology["objects"]; relations: Ontology["relations"]; plans: PlanSummary[]; version?: number;
 }
+export interface SourceReadTime {
+  step: number; object_type: string; source_id: string; source_name: string;
+  kind: string; asset: string; path: string[]; operation: string;
+  read_at: string; cache_hit: boolean;
+}
+export interface ConsistencyDetail {
+  mode: "independent_reads" | string;
+  transactional_snapshot: boolean;
+  source_count: number;
+  sources: { source_id: string; name: string; kind: string }[];
+  read_count: number; cached_reads: number;
+  reads: SourceReadTime[];
+  earliest_read_at: string | null;
+  latest_read_at: string | null;
+  read_span_ms: number | null;
+  complete: boolean;
+  snapshot_guidance: string;
+}
 export interface QueryResult {
   query: string; objects: Obj[];
-  expand: { relation: string; direction: string; objects: { from: string; object: Obj }[] }[];
+  expand: { path?: string[]; relation: string; direction: string; objects: { from: string; object: Obj }[]; unresolved?: string[] }[];
   meta?: { complete: boolean; next_cursor: string | number | null; trace_id: string;
+    outcome?: "ok" | "empty" | "explain";
     revision: string; explain: boolean; steps: { object_type: string; asset: string;
-      kind: string; operation: string; rows?: number; elapsed_ms?: number; limit: number }[] };
+      source_id?: string; source_name?: string;
+      kind: string; operation: string; rows?: number; elapsed_ms?: number; limit: number; read_at?: string; cache_hit?: boolean; truncated?: boolean; path?: string[]; order_by?: string; operators?: string[];
+      sort_direction?: string; group_by?: string[];
+      metrics?: { as: string; op: string; field?: string | null }[];
+      pushdown?: Record<string, { location?: string; reason?: string; by?: string; direction?: string }> }[];
+    aggregate?: { group_by: string[]; metrics: { as: string; op: string; field?: string | null }[];
+      rows: Record<string, unknown>[]; offset: number };
+    plan?: { mode: string; expression?: string; sort?: { by: string; direction: string };
+      pushdown?: Record<string, unknown> };
+    consistency?: "independent_reads" | string;
+    consistency_detail?: ConsistencyDetail;
+    result_digest?: string;
+  };
+}
+export interface RuleEvidence {
+  ruleId: string; condition: string; status: string; evaluatedAt: string;
+  predicate: unknown; inputs: Record<string, unknown>; hit: boolean; version: number;
+  dependsOn?: string[]; conflictsWith?: string[];
+}
+export interface RuleRecommendationAction {
+  capability_id: string; key: string; function: string; name: string;
+  target_type: string; risk: string; inputs: Record<string, unknown>[];
+  precondition_checked?: boolean; reason?: string; detail?: unknown;
+}
+export interface RuleRecommendations {
+  ref: string; object_type: string; triggered_by: string[];
+  recommended_actions: RuleRecommendationAction[];
+  blocked_actions: RuleRecommendationAction[];
+  permission: {can_invoke: boolean; required_role: string};
+}
+export interface RuleConflict {rule_ids: string[]; names: string[]}
+export interface ObjectEvidence {
+  object: Obj; evaluations: RuleEvidence[];
+  rule_order?: string[];
+  conflicts?: RuleConflict[];
+  recommendations?: RuleRecommendations;
+  rule_graph?: Record<string, unknown>;
+}
+export interface ExternalView {
+  query: QueryResult;
+  compiled: { programHash: string; viewMap: { perspective: string; title: string }[] } | null;
+  bundle: {
+    identity: { passId: string; headline: string; objectLabel: string };
+    statistics: { metrics: { label: string; value: string; unit: string }[] };
+    rule: { summary: string; evaluations: RuleEvidence[] };
+  } | null;
 }
 export interface QueryOptions { params?: Record<string, unknown>; cursor?: string | number; explain?: boolean }
+export interface UnifiedObjectRecord {
+  object: Obj; business_key: string; business_key_complete: boolean;
+  identity_values: Record<string, unknown>;
+  paths: {path_id: string; kind: string; label: string; index: number; object_id: string}[];
+  selection: {path_id: string; path_order: number; reason: string};
+  conflicts: {path_id: string; label: string; fields: string[]; object: Obj}[];
+}
+export interface UnifiedObjectResult {
+  object_type: string; identity: string[]; identity_source: string;
+  identity_masked_fallback: boolean; preference: string;
+  read_paths: {index: number; kind: string; label: string; path_id: string;
+    status: string; returned: number; read_at?: string; revision?: string;
+    trace_id?: string; app_id?: string; alias?: string}[];
+  raw_returned: number; total: number; returned: number; limit: number;
+  offset: number; has_more: boolean; next_offset: number | null;
+  duplicate_groups: number; merged_duplicates: number; conflict_count: number;
+  records: UnifiedObjectRecord[];
+}
 
 /* ---------------- 工作空间级模型配置（P2-14） ---------------- */
 export interface LlmConfig {
@@ -1152,10 +1474,15 @@ export interface LlmConfigUpdate {
 export class ApiError extends Error {
   status: number;
   type: string;
-  constructor(message: string, status = 0, type = "") {
+  /** 后端稳定错误码（如 query_source_timeout / access_denied）。 */
+  code: string;
+  retryable: boolean;
+  constructor(message: string, status = 0, type = "", code = "", retryable = false) {
     super(message);
     this.status = status;
     this.type = type;
+    this.code = code;
+    this.retryable = retryable;
   }
 }
 
@@ -1431,8 +1758,9 @@ async function call<T>(path: string, init: RequestInit = {}, timeoutMs = TIMEOUT
     let data: unknown = null;
     if (text) { try { data = JSON.parse(text); } catch { /* 非 JSON */ } }
     if (!res.ok) {
-      const d = (data || {}) as { error?: string; type?: string };
-      throw new ApiError(friendly(d.error || res.statusText || `HTTP ${res.status}`), res.status, d.type || "");
+      const d = (data || {}) as { error?: string; type?: string; code?: string; retryable?: boolean };
+      throw new ApiError(friendly(d.error || res.statusText || `HTTP ${res.status}`),
+        res.status, d.type || "", d.code || "", d.retryable === true);
     }
     return data as T;
   } catch (e) {
@@ -1950,6 +2278,7 @@ export interface Api {
   /** AI 快速建模：预览时传 text；apply=true 时回传预览得到的 draft 写入草稿本体 */
   draftOntology(wid: string, body: DraftRequest): Promise<DraftResult>;
   validateOntology(wid: string): Promise<{ ok: boolean; problems: string[] }>;
+  ontologyImpact(wid: string): Promise<OntologyImpact>;
   publishOntology(wid: string): Promise<{ ontology: Ontology; runtime: RuntimeDescribe }>;
 
   runtime(wid: string): Promise<RuntimeDescribe>;
@@ -1963,6 +2292,8 @@ export interface Api {
   testSource(wid: string, sid: string): Promise<SourceTestResult>;
   /** 真实读取一个数据表的前 limit 行（默认 20，后端 clamp 1..100）；不落库。 */
   previewSource(wid: string, sid: string, asset: string, limit?: number): Promise<PreviewResult>;
+  /** 只读诊断：连接、元数据/字段变化、质量、映射状态与运行时是否未变。 */
+  diagnoseSource(wid: string, sid: string, sample_limit?: number): Promise<DataSourceDiagnostic>;
   deleteSource(wid: string, sid: string): Promise<DeleteResult>;
   projections(wid: string): Promise<Projection[]>;
   createProjection(wid: string, body: Record<string, unknown>): Promise<Projection>;
@@ -1975,6 +2306,7 @@ export interface Api {
   runProjection(wid: string, pid: string): Promise<ProjectionRun>;
 
   capabilities(wid: string): Promise<Capability[]>;
+  externalView(wid: string, plan: PlanSummary, options: QueryOptions): Promise<ExternalView>;
   smartUiMeta(wid: string): Promise<SmartUiMeta>;
   /** 读取工作空间绑定的声明式 Pack。 */
   smartUiConfig(wid: string): Promise<SmartUiConfig>;
@@ -2041,6 +2373,9 @@ export interface Api {
   /** 基于已成功版本继续修改；focus 省略时后端继承父记录的焦点。 */
   smartUiRefine(wid: string, gid: string, instruction: string,
                 focus?: SmartUiFocusRequest): Promise<UiGenerationDetail>;
+  smartUiLocalEdit(wid: string, gid: string, patch: SmartUiLocalEditPatch,
+                   dry_run?: boolean): Promise<UiGenerationDetail | SmartUiLocalEditPreview>;
+  smartUiUndo(wid: string, gid: string): Promise<UiGenerationDetail>;
   smartUiAccept(wid: string, gid: string, name?: string): Promise<UiDraft>;
   smartUiPublish(wid: string, gid: string, body?: {
     name?: string; application_id?: string;
@@ -2071,6 +2406,10 @@ export interface Api {
   /** 复制成新草稿：不发布、不碰运行时，旧应用原样保留。name 省略时后端用 `源名称 副本`。 */
   cloneApplication(wid: string, aid: string, body?: { name?: string }): Promise<Application>;
   publishApplication(wid: string, aid: string): Promise<Application>;
+  setApplicationPages(wid: string, aid: string, pages: AppPage[]): Promise<Application>;
+  previewApplicationPage(wid: string, aid: string, pageId: string, params: Record<string, unknown>): Promise<AppPagePreview>;
+  applicationVersions(wid: string, aid: string): Promise<{application_id: string; lineage_id?: string; versions: AppVersionSummary[]}>;
+  rollbackApplicationVersion(wid: string, aid: string, versionId: string): Promise<{application: Application; rolled_back_to: number; source_application_id: string}>;
   addView(wid: string, aid: string, body: Record<string, unknown>): Promise<Application>;
   /** 改视图定义；alias 不可改。chart/map 的 config 见 ViewConfig。 */
   updateView(wid: string, aid: string, alias: string, body: Record<string, unknown>): Promise<Application>;
@@ -2114,7 +2453,20 @@ export interface Api {
     dead_lettered?: number; unrouted?: number; errors: string[];
   }>;
   metrics(wid: string, windowSeconds?: number): Promise<WorkspaceMetrics>;
+  diagnostics(wid: string, windowSeconds?: number): Promise<WorkspaceDiagnostic>;
   slo(wid: string, windowSeconds?: number): Promise<SloReport>;
+  businessMetrics(wid: string): Promise<BusinessMetricDefinition[]>;
+  businessMetric(wid: string, key: string, version?: number): Promise<BusinessMetricDefinition>;
+  businessMetricVersions(wid: string, key: string): Promise<BusinessMetricDefinition[]>;
+  createBusinessMetric(wid: string, body: Record<string, unknown>): Promise<BusinessMetricDefinition>;
+  updateBusinessMetric(wid: string, key: string, body: Record<string, unknown>): Promise<BusinessMetricDefinition>;
+  evaluateBusinessMetric(wid: string, key: string, options?: {
+    version?: number; at?: string;
+  }): Promise<BusinessMetricEvaluation>;
+  propertyLineage(wid: string, objectType: string, property: string): Promise<LineageResult>;
+  metricLineage(wid: string, key: string, options?: {
+    version?: number; at?: string;
+  }): Promise<LineageResult>;
   verify(wid: string, objectType?: string, sample?: number): Promise<VerifyResult>;
   reconcile(wid: string): Promise<ReconcileResult>;
   controllerPropose(wid: string): Promise<{ ok: boolean; proposals: ControllerProposal[]; report: ReconcileResult }>;
@@ -2209,6 +2561,7 @@ export interface Api {
   downloadSecurityExport(wid: string, kind: "decisions" | "objects", fmt?: string, objectType?: string): Promise<void>;
 
   find(wid: string, type: string, filters: Record<string, string>): Promise<Obj[]>;
+  objectEvidence(wid: string, ref: string): Promise<ObjectEvidence | null>;
   get(wid: string, ref: string): Promise<Obj | null>;
   /** 删除对象实例；关联关系由后端级联处理，不可撤销。 */
   deleteObject(wid: string, ref: string): Promise<DeleteObjectsResult>;
@@ -2216,13 +2569,18 @@ export interface Api {
   updateObject(wid: string, ref: string, properties: Record<string, unknown>): Promise<UpdateObjectResult>;
   related(wid: string, ref: string, relation: string, direction: string): Promise<string[]>;
   changes(wid: string, after: number): Promise<ChangeEvent[]>;
-  history(wid: string, ref: string, limit?: number): Promise<ObjectHistory>;
-  asOf(wid: string, ref: string, seq: number): Promise<StateSnapshot>;
-  asOfAt(wid: string, ref: string, at: string): Promise<StateSnapshot>;
+  history(wid: string, ref: string, limit?: number): Promise<ObjectHistory | null>;
+  asOf(wid: string, ref: string, seq: number): Promise<StateSnapshot | null>;
+  asOfAt(wid: string, ref: string, at: string): Promise<StateSnapshot | null>;
   audit(wid: string, limit: number): Promise<AuditEvent[]>;
 
   ask(wid: string, question: string): Promise<AskResult>;
-  agent(wid: string, goal: string, maxSteps: number, llm: LlmChoice): Promise<AgentRun>;
+  agent(wid: string, goal: string, maxSteps: number, llm: LlmChoice,
+    context?: Record<string, unknown>): Promise<AgentRun>;
+  unifiedObjects(wid: string, body: {
+    object_type: string; filters?: Record<string, unknown>;
+    paths?: Array<Record<string, unknown>>; limit?: number; offset?: number;
+  }): Promise<UnifiedObjectResult>;
 
   /** 平台级模型配置（一次保存，服务端持有密钥；请求不再携带 key） */
   configureLlm(body: {
@@ -2259,6 +2617,7 @@ export const api: Api = {
   discardOntologyDraft: wid => post(ws(wid, "/ontology/discard"), {}),
   draftOntology: (wid, b) => post(ws(wid, "/ontology/draft"), b, LLM_TIMEOUT),
   validateOntology: wid => post(ws(wid, "/ontology/validate"), {}),
+  ontologyImpact: wid => call(ws(wid, "/ontology/impact")),
   publishOntology: wid => post(ws(wid, "/ontology/publish"), {}),
 
   runtime: wid => call(ws(wid, "/runtime")),
@@ -2270,6 +2629,8 @@ export const api: Api = {
     post(ws(wid, `/datasources/${encodeURIComponent(sid)}/test`), {}),
   previewSource: (wid, sid, asset, limit = 20) =>
     post(ws(wid, `/datasources/${encodeURIComponent(sid)}/preview`), { asset, limit }),
+  diagnoseSource: (wid, sid, sample_limit = 5) =>
+    post(ws(wid, `/datasources/${encodeURIComponent(sid)}/diagnose`), { sample_limit }),
   deleteSource: (wid, sid) =>
     del(ws(wid, `/datasources/${encodeURIComponent(sid)}`)),
   projections: wid => call(ws(wid, "/projections")),
@@ -2281,6 +2642,10 @@ export const api: Api = {
   runProjection: (wid, pid) => post(ws(wid, `/projections/${encodeURIComponent(pid)}/run`), {}),
 
   capabilities: wid => call(ws(wid, "/capabilities")),
+  externalView: (wid, plan, options) => post(ws(wid, "/smart-ui/compile"), {
+    question: "对象与关联明细", roles: ["viewer"],
+    external_query: { app_id: plan.app_id, alias: plan.alias, revision: plan.revision, ...options },
+  }),
   smartUiMeta: wid => call(ws(wid, "/smart-ui/meta")),
   smartUiConfig: wid => call(ws(wid, "/smart-ui/config")),
   smartUiSetPack: (wid, packId) =>
@@ -2341,6 +2706,12 @@ export const api: Api = {
       instruction,
       ...(focus ? { focus } : {}),
     }),
+  smartUiLocalEdit: (wid, gid, patch, dry_run = false) =>
+    post(ws(wid, `/smart-ui/generations/${encodeURIComponent(gid)}/local-edit`), {
+      patch, dry_run,
+    }),
+  smartUiUndo: (wid, gid) =>
+    post(ws(wid, `/smart-ui/generations/${encodeURIComponent(gid)}/undo`), {}),
   smartUiAccept: (wid, gid, name) =>
     post(ws(wid, `/smart-ui/generations/${encodeURIComponent(gid)}/accept`), { name: name ?? "" }),
   smartUiPublish: (wid, gid, body) =>
@@ -2368,6 +2739,10 @@ export const api: Api = {
   cloneApplication: (wid, aid, b) =>
     post(ws(wid, `/applications/${encodeURIComponent(aid)}/clone`), b || {}),
   publishApplication: (wid, aid) => post(ws(wid, `/applications/${encodeURIComponent(aid)}/publish`), {}),
+  setApplicationPages: (wid, aid, pages) => post(ws(wid, `/applications/${encodeURIComponent(aid)}/pages`), {pages}),
+  previewApplicationPage: (wid, aid, pageId, params) => post(ws(wid, `/applications/${encodeURIComponent(aid)}/pages/${encodeURIComponent(pageId)}/preview`), {params}),
+  applicationVersions: (wid, aid) => call(ws(wid, `/applications/${encodeURIComponent(aid)}/versions`)),
+  rollbackApplicationVersion: (wid, aid, versionId) => post(ws(wid, `/applications/${encodeURIComponent(aid)}/rollback`), {version_id: versionId}),
   addView: (wid, aid, b) => post(ws(wid, `/applications/${encodeURIComponent(aid)}/views`), b),
   updateView: (wid, aid, alias, b) =>
     patch(ws(wid, `/applications/${encodeURIComponent(aid)}/views/${encodeURIComponent(alias)}`), b),
@@ -2413,6 +2788,7 @@ export const api: Api = {
     for (const [k, v] of Object.entries(filters)) q.set(k, v);
     return call(ws(wid, `/state/find?${q.toString()}`));
   },
+  objectEvidence: (wid, ref) => call(ws(wid, `/state/evidence?ref=${encodeURIComponent(ref)}`)),
   get: (wid, ref) => call(ws(wid, `/state/get?ref=${encodeURIComponent(ref)}`)),
   deleteObject: (wid, ref) =>
     del(ws(wid, `/state/objects?ref=${encodeURIComponent(ref)}`)),
@@ -2452,6 +2828,33 @@ export const api: Api = {
   metrics: (wid, windowSeconds) => {
     const q = windowQuery(windowSeconds);
     return call(ws(wid, `/metrics${q ? `?${q}` : ""}`));
+  },
+  diagnostics: (wid, windowSeconds) => {
+    const q = windowQuery(windowSeconds);
+    return call(ws(wid, `/diagnostics${q ? `?${q}` : ""}`));
+  },
+  businessMetrics: wid => call<{ metrics: BusinessMetricDefinition[] }>(
+    ws(wid, "/business-metrics")).then(payload => payload.metrics),
+  businessMetric: (wid, key, version) =>
+    call(ws(wid, `/business-metrics/${encodeURIComponent(key)}${version != null ? `?version=${version}` : ""}`)),
+  businessMetricVersions: (wid, key) =>
+    call<{ versions: BusinessMetricDefinition[] }>(
+      ws(wid, `/business-metrics/${encodeURIComponent(key)}/versions`))
+      .then(payload => payload.versions),
+  createBusinessMetric: (wid, body) => post(ws(wid, "/business-metrics"), body),
+  updateBusinessMetric: (wid, key, body) =>
+    patch(ws(wid, `/business-metrics/${encodeURIComponent(key)}`), body),
+  evaluateBusinessMetric: (wid, key, options = {}) => post(
+    ws(wid, `/business-metrics/${encodeURIComponent(key)}/evaluate`), options),
+  propertyLineage: (wid, objectType, property) => {
+    const q = new URLSearchParams({object_type: objectType, property});
+    return call(ws(wid, `/lineage/property?${q.toString()}`));
+  },
+  metricLineage: (wid, key, options = {}) => {
+    const q = new URLSearchParams({key});
+    if (options.version != null) q.set("version", String(options.version));
+    if (options.at) q.set("at", options.at);
+    return call(ws(wid, `/lineage/metric?${q.toString()}`));
   },
   slo: (wid, windowSeconds) => {
     const q = windowQuery(windowSeconds);
@@ -2589,7 +2992,8 @@ export const api: Api = {
   },
 
   ask: (wid, question) => post(ws(wid, "/ask"), { question }),
-  agent: (wid, goal, maxSteps, llm) => post(ws(wid, "/agent"), { goal, max_steps: maxSteps, ...(llm ? { llm } : {}) }),
+  agent: (wid, goal, maxSteps, llm, context) => post(ws(wid, "/agent"), { goal, max_steps: maxSteps, ...(llm ? { llm } : {}), ...(context ? { context } : {}) }),
+  unifiedObjects: (wid, body) => post(ws(wid, "/objects/query"), body),
   configureLlm: body => post("/api/llm", body),
   llmConfig: wid => call(ws(wid, "/llm-config")),
   llmCheck: wid => post(ws(wid, "/llm-config/check"), {}),

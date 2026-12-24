@@ -10,7 +10,7 @@ import os
 import re
 import urllib.request
 
-from ...errors import ConnectorError, ValidationError
+from ...errors import ConnectorError, QuerySourceTimeoutError, ValidationError
 
 
 def profile(kind, config, wid):
@@ -33,7 +33,11 @@ def connect(kind, settings, timeout):
         return trino_connect(**settings, request_timeout=timeout, max_attempts=1)
     except ImportError:
         raise ConnectorError("install onto-platform[external] for this driver") from None
-    except Exception:
+    except Exception as exc:
+        message = str(exc).lower()
+        if (isinstance(exc, TimeoutError) or "timed out" in message
+                or "timeout" in message):
+            raise QuerySourceTimeoutError("external database connection timed out") from None
         raise ConnectorError("external database connection failed") from None
 
 
@@ -50,7 +54,9 @@ def search(settings, index, body, timeout):
     if len(raw) > 4_194_304:
         raise ConnectorError("search response too large")
     payload = json.loads(raw)
-    if payload.get("timed_out") or payload["_shards"]["failed"]:
+    if payload.get("timed_out"):
+        raise QuerySourceTimeoutError("search timed out")
+    if payload["_shards"]["failed"]:
         raise ConnectorError("incomplete search result")
     return [hit["_source"] for hit in payload["hits"]["hits"]]
 
@@ -81,10 +87,18 @@ class RemoteReader:
         self.kind = source["kind"]
         self.settings = profile(self.kind, source["config"], source["workspace_id"])
         self.table = asset["table"]
+        self.capabilities = (
+            frozenset({"filter", "sort", "pagination"})
+            if self.kind == "elasticsearch"
+            else frozenset({"filter", "sort", "pagination", "aggregate"}))
 
     def scan(self, request):
         from .query import identifier, statement
         if self.kind == "elasticsearch":
+            if request.aggregates:
+                raise ValidationError(
+                    "elasticsearch connector does not support aggregate "
+                    "pushdown; use a SQL connector or aggregate on the platform")
             filters = []
             for field, op, value in request.predicates:
                 if op in ("eq", "in"):
@@ -92,7 +106,9 @@ class RemoteReader:
                 else:
                     filters.append({"range": {field: {op: value}}})
             body = {"query": {"bool": {"filter": filters}}, "_source": request.columns,
-                    "sort": [{request.key: "asc"}], "size": request.limit,
+                    "sort": [{request.order_by or request.key:
+                              "desc" if request.descending else "asc"}],
+                    "size": request.limit, "from": request.offset,
                     "track_total_hits": False}
             return search(self.settings, self.table, body, request.timeout)
         parts = self.table.split(".")

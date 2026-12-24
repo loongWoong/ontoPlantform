@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { RulePackManager } from "./RulePackManager";
 import { ArrowsClockwise } from "@phosphor-icons/react";
 import type { AITabDefinition, AITabContext } from "../ai-view-slots";
 import { AI_TAB_SLOT } from "../ai-view-slots";
@@ -19,6 +21,7 @@ import { Btn, Card, ErrorNote, PageHead, Skeleton, Tag, useLoad } from "../ui";
  */
 export function AIView() {
   const { wid, workspaceName, online, params, go } = usePlatform();
+  const [configure, setConfigure] = useState(false);
   const rawTabs = uiSlotItems<AITabDefinition>(AI_TAB_SLOT);
   const meta = useLoad(() => (wid ? api.smartUiMeta(wid) : Promise.resolve(null)), [wid]);
   const data = meta.data;
@@ -55,6 +58,7 @@ export function AIView() {
         desc="用业务语言描述想要的界面：模型只提议蓝图，平台负责裁决与确定性编译，结果可迭代、存草稿、发布为应用。与「智能视图」的确定性运行链路相互独立。"
         actions={
           <div className="btn-row">
+            {data && wid && <Btn variant="tint" onClick={() => setConfigure(true)}>视图生成配置</Btn>}
             <Btn variant="subtle" onClick={() => meta.reload()} busy={meta.loading}>
               <ArrowsClockwise size={14} /> 刷新元数据
             </Btn>
@@ -70,6 +74,8 @@ export function AIView() {
         }
       />
 
+      {configure && data && wid && <RulePackManager key={wid} wid={wid} meta={data}
+        close={() => setConfigure(false)} refresh={meta.reload}/>}
       {!wid ? (
         <Card tone="amber">
           <p className="card-lead">先选择一个工作空间。</p>

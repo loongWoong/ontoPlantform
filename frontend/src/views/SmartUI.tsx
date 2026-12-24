@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { ArrowSquareOut, ArrowsClockwise, Sparkle } from "@phosphor-icons/react";
+import { ExternalPanel } from "./ExternalPanel";
 import { api, type SmartUiMeta } from "../api";
 import { usePlatform } from "../store";
 import { smartUiFrameSrc, smartUiStandaloneSrc, useSmartUiBridge } from "../smartui-bridge";
@@ -13,20 +14,48 @@ import { Btn, Card, ErrorNote, PageHead, Skeleton, Stat, Tag, useLoad } from "..
  * 旧链接 `?mode=studio|history` 只做一次向后兼容跳转。
  */
 export function SmartUIView() {
-  const { wid, workspaceName, online, params, go } = usePlatform();
+  const { wid, workspaceName, online, params, go, toast } = usePlatform();
   const [reloadKey, setReloadKey] = useState(0);
+  const [openingFocus, setOpeningFocus] = useState(false);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const meta = useLoad(() => (wid ? api.smartUiMeta(wid) : Promise.resolve(null)), [wid]);
   const postAuthToken = useSmartUiBridge(frameRef, wid, reloadKey);
   const frameSrc = wid ? smartUiFrameSrc(wid) : "";
   const standaloneSrc = wid ? smartUiStandaloneSrc(wid) : "";
 
+  const openFocusObject = async () => {
+    const focus = meta.data?.focus;
+    if (!wid || !focus?.objectType || !focus.identityKey) return;
+    setOpeningFocus(true);
+    try {
+      const rows = await api.find(wid, focus.objectType, {
+        [focus.identityKey]: String(focus.value),
+      });
+      const object = rows.find(row => row.type === focus.objectType) || rows[0];
+      if (!object) {
+        toast("没有找到当前焦点对象，可能已经被更改或删除", "warn");
+        return;
+      }
+      go("state", { type: focus.objectType, ref: `${focus.objectType}/${object.id}` });
+    } catch (error) {
+      toast((error as Error).message || "打开焦点对象失败", "err");
+    } finally {
+      setOpeningFocus(false);
+    }
+  };
+
+  const catalog = useLoad(() => wid ? api.queryCatalog(wid) : Promise.resolve(null), [wid]);
+  const [mode, setMode] = useState<"external" | "runtime" | null>(null);
+  const plans = catalog.data?.plans || [];
+  const external = !!wid && !catalog.loading && !catalog.error && plans.length > 0 &&
+    (mode ? mode === "external" : !!params.alias || meta.data?.ready === false);
   const legacyMode = params.mode;
   useEffect(() => {
+    setMode(null);
     if (legacyMode !== "studio" && legacyMode !== "history") return;
     const extra: Record<string, string> = params.generation ? { generation: params.generation } : {};
     go("aiview", legacyMode === "history" ? { tab: "history", ...extra } : extra);
-  }, [legacyMode, params.generation, go]);
+  }, [legacyMode, params.generation, params.alias, wid, go]);
 
   return (
     <>
@@ -36,15 +65,20 @@ export function SmartUIView() {
         desc="同一个工作空间的本体、数据与能力，编译成一套可交互的视图；不是静态截图，也不是另起一份样例数据。此页不调用模型，模型生成在独立的「AI视图」中。"
         actions={
           <div className="btn-row">
-            <Btn variant="subtle" onClick={() => meta.reload()} busy={meta.loading}>
+            <Btn variant="subtle" onClick={() => { meta.reload(); catalog.reload(); }} busy={meta.loading || catalog.loading}>
               <ArrowsClockwise size={14} /> 刷新元数据
             </Btn>
-            {wid && (
+            {wid && !external && (
               <Btn variant="subtle" onClick={() => setReloadKey(k => k + 1)}>
                 <ArrowsClockwise size={14} /> 重新加载视图
               </Btn>
             )}
-            {wid && (
+            {wid && !external && meta.data?.focus?.identityKey && (
+              <Btn variant="subtle" busy={openingFocus} onClick={() => void openFocusObject()}>
+                打开焦点对象
+              </Btn>
+            )}
+            {wid && !external && (
               <Btn
                 variant="subtle"
                 onClick={() => window.open(standaloneSrc, "_blank", "noopener,noreferrer")}
@@ -63,7 +97,16 @@ export function SmartUIView() {
         }
       />
 
-      {!wid ? (
+      {wid && catalog.error && <ErrorNote text={catalog.error} onRetry={catalog.reload} />}
+      {wid && !catalog.error && !catalog.loading && plans.length > 0 && (
+        <div className="btn-row">
+          <Btn variant={external ? "subtle" : "tint"} aria-pressed={!external} onClick={() => setMode("runtime")}>投影实例</Btn>
+          <Btn variant={external ? "tint" : "subtle"} aria-pressed={external} onClick={() => setMode("external")}>外部只读查询</Btn>
+        </div>
+      )}
+      {external && wid ? <ExternalPanel key={wid + params.app + params.alias} wid={wid} plans={plans}
+        initial={plans.find(p => p.app_id === params.app && p.alias === params.alias)?.revision}
+        onRefresh={() => { void catalog.reload(); }}/> : !wid ? (
         <Card tone="amber">
           <p className="card-lead">先选择一个工作空间。</p>
           <p className="card-sub card-lead-sub">

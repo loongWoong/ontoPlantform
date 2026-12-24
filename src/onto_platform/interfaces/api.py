@@ -227,12 +227,14 @@ from .smart_ui_studio import (
     get_generation,
     list_drafts,
     list_generations,
+    local_edit_generation,
     delete_generation,
     publish_generation,
     refine_generation,
     replay_generation,
     start_generation,
     studio_enabled,
+    undo_generation,
     update_draft,
 )
 
@@ -1164,6 +1166,8 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, platform.llm_config.get(wid, user))
             if rest == ["ontology"]:
                 return self._send(200, platform.ontologies.get(wid, actor=user))
+            if rest == ["ontology", "impact"]:
+                return self._send(200, platform.ontologies.impact(wid, user))
             if rest[:2] == ["ontology", "workflow"]:
                 return self._workflow_get(wid, rest[2:], query, user)
             if rest[:1] == ["standards"]:
@@ -1249,9 +1253,14 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, platform.applications.read_plans.catalog(wid, user))
             if rest == ["applications"]:
                 return self._send(200, platform.applications.list(wid, actor=user))
+            if len(rest) == 3 and rest[0] == "applications" and rest[2] == "versions":
+                return self._send(200, platform.applications.versions(
+                    wid, rest[1], user))
             if rest == ["rules"]:
                 return self._send(200, {"rules": platform.rules.list(
                     wid, user, lifecycle=query.get("lifecycle"))})
+            if rest == ["rules", "graph"]:
+                return self._send(200, platform.rules.analyze(wid, user))
             if rest == ["event-contracts"]:
                 return self._send(200, {"contracts":
                                         platform.business_events.list_contracts(
@@ -1280,6 +1289,39 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if rest == ["metrics"]:
                 return self._send(200, platform.metrics(
                     wid, user, window_seconds=self._window_seconds(query)))
+            if rest == ["diagnostics"]:
+                return self._send(200, platform.diagnostics(
+                    wid, user, window_seconds=self._window_seconds(query)))
+            if rest == ["business-metrics"]:
+                return self._send(200, {"metrics": platform.business_metrics.list(
+                    wid, user)})
+            if rest == ["lineage", "property"]:
+                return self._send(200, platform.lineage.property_lineage(
+                    wid, user, query.get("object_type", ""),
+                    query.get("property", "")))
+            if rest == ["lineage", "metric"]:
+                raw_version = query.get("version")
+                try:
+                    version = (int(raw_version)
+                               if raw_version not in (None, "") else None)
+                except (TypeError, ValueError):
+                    raise ValidationError("version must be an integer") from None
+                return self._send(200, platform.lineage.metric_lineage(
+                    wid, user, query.get("key", ""), version=version,
+                    at=query.get("at") or None))
+            if len(rest) == 2 and rest[0] == "business-metrics":
+                raw_version = query.get("version")
+                try:
+                    version = (int(raw_version)
+                               if raw_version not in (None, "") else None)
+                except (TypeError, ValueError):
+                    raise ValidationError("version must be an integer") from None
+                return self._send(200, platform.business_metrics.get(
+                    wid, user, rest[1], version=version))
+            if (len(rest) == 3 and rest[0] == "business-metrics"
+                    and rest[2] == "versions"):
+                return self._send(200, {"versions": platform.business_metrics.versions(
+                    wid, user, rest[1])})
             if rest == ["slo"]:
                 return self._send(200, platform.service_levels(
                     wid, user,
@@ -1439,7 +1481,7 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                         "total": total, "limit": limit, "offset": offset,
                     })
                 return self._send(200, result)
-            if rest == ["state", "get"]:
+            if rest in (["state", "get"], ["state", "evidence"]):
                 ref = query.get("ref", "")
                 obj = gateway_of(platform, wid).get_object(ref)
                 if obj is None:
@@ -1447,8 +1489,34 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 visible = platform.security.filter_objects(
                     wid, user, [obj],
                     resource_type=str(ref).partition("/")[0] or "object")
+                if visible and rest[-1] == "evidence":
+                    from ..application.smartui.evidence import constraint_evidence
+
+                    evaluations = constraint_evidence(
+                        platform, wid, user, visible[0])
+                    graph = platform.rules.analyze(wid, user)
+                    visible_rules = {item["ruleId"] for item in evaluations}
+                    hit_rules = {item["ruleId"] for item in evaluations
+                                 if item.get("hit")}
+                    return self._send(200, {
+                        "object": visible[0],
+                        "evaluations": evaluations,
+                        "rule_order": [rule_id for rule_id in graph["order"]
+                                       if rule_id in visible_rules],
+                        "rule_graph": graph,
+                        "conflicts": [
+                            pair for pair in graph["conflict_pairs"]
+                            if set(pair["rule_ids"]) <= hit_rules
+                        ],
+                        "recommendations": platform.rules.recommend(
+                            wid, user, ref, evaluations=evaluations),
+                    })
                 return self._send(200, visible[0] if visible else None)
             if rest == ["state", "related"]:
+                source = gateway_of(platform, wid).get_object(query.get("ref", ""))
+                if not source or not platform.security.filter_objects(
+                        wid, user, [source], resource_type=source["type"]):
+                    return self._send(200, [])
                 refs = gateway_of(platform, wid).related(
                     query.get("ref", ""), query.get("relation", ""),
                     direction=query.get("direction", "out"))
@@ -1482,15 +1550,16 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, platform.history.object_as_of(
                     wid, user, ref, seq))
             if rest == ["changes"]:
-                platform.ctx.require(user, wid, "viewer")
-                changes = gateway_of(platform, wid).observe_changes(
-                    self._query_int(query, "after", 0))
+                changes = platform.history.visible_changes(
+                    wid, user, self._query_int(query, "after", 0))
                 limit = self._query_int(query, "limit", 0)
                 return self._send(200, changes[-limit:] if limit else changes)
             if rest == ["audit"]:
                 platform.ctx.require_action(user, wid, "security.read")
-                return self._send(200, platform.ctx.audit.list(
-                    wid, limit=self._query_int(query, "limit", 50)))
+                rows = platform.ctx.audit.list(
+                    wid, limit=self._query_int(query, "limit", 50))
+                return self._send(200, platform.history.redact_audit_entries(
+                    wid, user, rows))
             raise ValidationError(f"no route for {self.path}")
 
         def _get_standards(self, wid: str, rest: list[str], query: dict,
@@ -2022,6 +2091,9 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if len(rest) == 3 and rest[0] == "datasources" and rest[2] == "preview":
                 return self._send(200, platform.data.preview_source(
                     wid, user, rest[1], body.get("asset"), body.get("limit")))
+            if len(rest) == 3 and rest[0] == "datasources" and rest[2] == "diagnose":
+                return self._send(200, platform.data.diagnose_source(
+                    wid, user, rest[1], body.get("sample_limit", 5)))
             if rest == ["projections"]:
                 return self._send(200, platform.data.create_projection(
                     wid, user, body["name"], body["datasource_id"],
@@ -2038,7 +2110,25 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     description=body.get("description", ""),
                     inputs=body.get("inputs", []),
                     implementation=body.get("implementation"),
-                    contract=body.get("contract")))
+                    contract=body.get("contract"),
+                    risk=body.get("risk", "normal")))
+            if rest == ["business-metrics"]:
+                return self._send(200, platform.business_metrics.create(
+                    wid, user, key=body.get("key", ""), name=body.get("name", ""),
+                    object_type=body.get("object_type", ""),
+                    aggregation=body.get("aggregation", "count"),
+                    field=body.get("field"), unit=body.get("unit", ""),
+                    precision=body.get("precision", 0),
+                    dimensions=body.get("dimensions"),
+                    time_field=body.get("time_field"),
+                    window_seconds=body.get("window_seconds"),
+                    null_handling=body.get("null_handling", "skip"),
+                    description=body.get("description", "")))
+            if (len(rest) == 3 and rest[0] == "business-metrics"
+                    and rest[2] == "evaluate"):
+                return self._send(200, platform.business_metrics.evaluate(
+                    wid, user, rest[1], version=body.get("version"),
+                    at=body.get("at")))
             if len(rest) == 3 and rest[0] == "capabilities" and rest[2] == "publish":
                 return self._send(200, platform.capabilities.publish(wid, rest[1], user))
             if len(rest) == 3 and rest[0] == "capabilities" and rest[2] == "clone":
@@ -2147,6 +2237,21 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     focus=body.get("focus") if isinstance(body.get("focus"), dict)
                     else None))
             if (len(rest) == 4 and rest[0] == "smart-ui"
+                    and rest[1] == "generations" and rest[3] == "local-edit"):
+                if not studio_enabled():
+                    raise NotFoundError("smart-UI Studio is disabled")
+                patch = body.get("patch")
+                return self._send(200, local_edit_generation(
+                    platform, wid, user, rest[2],
+                    patch if isinstance(patch, dict) else {},
+                    dry_run=bool(body.get("dry_run"))))
+            if (len(rest) == 4 and rest[0] == "smart-ui"
+                    and rest[1] == "generations" and rest[3] == "undo"):
+                if not studio_enabled():
+                    raise NotFoundError("smart-UI Studio is disabled")
+                return self._send(200, undo_generation(
+                    platform, wid, user, rest[2]))
+            if (len(rest) == 4 and rest[0] == "smart-ui"
                     and rest[1] == "generations" and rest[3] == "accept"):
                 return self._send(200, accept_generation(
                     platform, wid, user, rest[2],
@@ -2163,7 +2268,7 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     question=str(body.get("question") or ""),
                     roles=[str(role) for role in (body.get("roles") or [])],
                     focus=body.get("focus") if isinstance(body.get("focus"), dict)
-                    else None))
+                    else None, external_query=body.get("external_query")))
             if len(rest) == 3 and rest[0] == "smart-ui" and rest[1] == "actions":
                 return self._send(200, invoke_smart_action(
                     platform, wid, user, rest[2], body))
@@ -2180,7 +2285,9 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     message=body.get("message", ""),
                     priority=body.get("priority", 100),
                     kind=str(body.get("kind") or "constraint"),
-                    aggregate=body.get("aggregate")))
+                    aggregate=body.get("aggregate"),
+                    depends_on=body.get("depends_on"),
+                    conflicts_with=body.get("conflicts_with")))
             if len(rest) == 3 and rest[0] == "rules" and rest[2] == "publish":
                 return self._send(200, platform.rules.publish(
                     wid, user, rest[1]))
@@ -2194,6 +2301,9 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, platform.rules.simulate(
                     wid, user, body["ref"], body["changes"],
                     include_drafts=bool(body.get("include_drafts", False))))
+            if rest == ["rules", "recommend"]:
+                return self._send(200, platform.rules.recommend(
+                    wid, user, str(body.get("ref") or "")))
             if rest == ["event-contracts"]:
                 try:
                     version = int(body.get("version") or 1)
@@ -2248,6 +2358,18 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if rest == ["applications"]:
                 return self._send(200, platform.applications.create(
                     wid, user, body["name"], description=body.get("description", "")))
+            if len(rest) == 3 and rest[0] == "applications" and rest[2] == "pages":
+                return self._send(200, platform.applications.set_pages(
+                    wid, rest[1], user, body.get("pages") or []))
+            if len(rest) == 5 and rest[0] == "applications" \
+                    and rest[2] == "pages" and rest[4] == "preview":
+                return self._send(200, platform.applications.preview_page(
+                    wid, rest[1], user, rest[3],
+                    params=body.get("params") or {}))
+            if len(rest) == 3 and rest[0] == "applications" and rest[2] == "rollback":
+                return self._send(200, platform.applications.rollback_version(
+                    wid, rest[1], user,
+                    str(body.get("version_id") or body.get("version") or "")))
             if len(rest) == 3 and rest[0] == "applications" and rest[2] == "publish":
                 return self._send(200, platform.applications.publish(wid, rest[1], user))
             if len(rest) == 3 and rest[0] == "applications" and rest[2] == "objective":
@@ -2290,7 +2412,8 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if len(rest) == 3 and rest[0] == "applications" and rest[2] == "queries":
                 return self._send(200, platform.applications.add_query(
                     wid, rest[1], user, body["alias"], body["object_type"],
-                    filters=body.get("filters"), expand=body.get("expand")))
+                    filters=body.get("filters"), expand=body.get("expand"),
+                    title=str(body.get("title") or "")))
             if len(rest) == 3 and rest[0] == "applications" and rest[2] == "capabilities":
                 return self._send(200, platform.applications.attach_capability(
                     wid, rest[1], user, body["capability_id"]))
@@ -2324,6 +2447,13 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if len(rest) == 3 and rest[0] == "todos" and rest[2] == "resolve":
                 return self._send(200, platform.objectives.resolve_todo(
                     wid, user, rest[1], note=body.get("note", "")))
+            if rest == ["objects", "query"]:
+                return self._send(200, platform.unified_objects(
+                    wid, user, str(body.get("object_type") or ""),
+                    filters=body.get("filters") or {},
+                    paths=body.get("paths"),
+                    limit=int(body.get("limit", 50)),
+                    offset=int(body.get("offset", 0))))
             if rest == ["ask"]:
                 return self._send(200, platform.intelligence.ask(
                     wid, user, body.get("question", "")))
@@ -2331,7 +2461,8 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 provider = _provider_from(body)
                 return self._send(200, platform.intelligence.agent(
                     wid, user, body.get("goal", ""), provider=provider,
-                    max_steps=int(body.get("max_steps", 8))))
+                    max_steps=int(body.get("max_steps", 8)),
+                    context=body.get("context")))
             raise ValidationError(f"no route for {self.path}")
 
         # ------------------------------------------------------------ PUT
@@ -2439,7 +2570,16 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     description=body.get("description"),
                     inputs=body.get("inputs"),
                     implementation=body.get("implementation"),
-                    contract=body.get("contract")))
+                    contract=body.get("contract"),
+                    risk=body.get("risk")))
+            if len(rest) == 2 and rest[0] == "business-metrics":
+                from ..application.metric_usecases import EDITABLE_FIELDS
+
+                changes = {name: body[name] for name in EDITABLE_FIELDS
+                           if name in body}
+                return self._send(200, platform.business_metrics.update(
+                    wid, user, rest[1], changes,
+                    expected_version=body.get("expected_version")))
             if len(rest) == 2 and rest[0] == "datasources":
                 return self._send(200, platform.data.update_source(
                     wid, user, rest[1], name=body.get("name"),

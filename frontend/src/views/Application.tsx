@@ -20,11 +20,14 @@ import {
 import { fmtNum } from "../metrics";
 import { StatusBadge } from "../components/StatusBadge";
 import { ValueView } from "../components/ValueView";
+import { ConsistencyNotice } from "../components/ConsistencyNotice";
 import { executionStatus } from "../lib/status";
 import { formatLocal, formatWindow } from "../lib/time";
 import { valuePreview } from "../lib/value";
 import { ChartView, MapView } from "./AppCharts";
 import { smartUiFrameSrc, useSmartUiBridge } from "../smartui-bridge";
+import { QueryEmptyNote, QueryFailureNote } from "./QueryFeedback";
+import { ApplicationPagesPanel, ApplicationVersionsPanel } from "./ApplicationPages";
 
 type Stage =
   | { kind: "none" }
@@ -286,8 +289,8 @@ function CreateApp({ onDone }: { onDone: () => void }) {
   );
 }
 
-type AppTab = "views" | "queries" | "agents" | "caps" | "objective" | "ai";
-const APP_TABS: readonly AppTab[] = ["views", "queries", "agents", "caps", "objective", "ai"];
+type AppTab = "views" | "queries" | "agents" | "caps" | "objective" | "ai" | "pages" | "versions";
+const APP_TABS: readonly AppTab[] = ["views", "queries", "agents", "caps", "objective", "ai", "pages", "versions"];
 
 function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObjective, onCloned }: {
   app: Application; caps: Capability[]; stage: Stage;
@@ -310,6 +313,7 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
   const views = Object.values(app.views || {});
   const queries = Object.values(app.queries || {});
   const agents = app.agents || [];
+  const pages = app.pages || [];
   const attached = (app.capabilities || []).map(id => caps.find(c => c.id === id)).filter(Boolean) as Capability[];
   const published = app.lifecycle === "published";
   const [infoOpen, setInfoOpen] = useState(false);
@@ -403,7 +407,8 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
       <div className="subtabs" role="tablist" tabIndex={0} aria-label="应用组成">
         {([["views", `视图 ${views.length}`], ["queries", `查询 ${queries.length}`],
            ["agents", `智能体 ${agents.length}`], ["caps", `挂载能力 ${attached.length}`],
-           ["objective", "目标"], ["ai", "AI视图"]] as [AppTab, string][])
+           ["objective", "目标"], ["ai", "AI视图"], ["pages", `页面 ${pages.length}`],
+           ["versions", "版本"]] as [AppTab, string][])
           .map(([k, l]) => (
             <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => pick(k)}>{l}</button>
           ))}
@@ -412,6 +417,12 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
       {tab === "objective" && (
         <ObjectivePanel app={app} ev={objEv} reload={objLoad.reload} onChanged={onChanged} />
       )}
+
+      {tab === "pages" && <ApplicationPagesPanel app={app} published={published}
+        onChanged={onChanged} />}
+
+      {tab === "versions" && <ApplicationVersionsPanel app={app}
+        onCloned={id => onCloned(id)} />}
 
 
       {tab === "views" && (
@@ -810,10 +821,23 @@ function Stage({ area, onOpenObject, onClear }: { area: Stage; onOpenObject: (r:
             </p>)}
             <small>绑定版本 {area.data.meta.revision} · 追踪号 {area.data.meta.trace_id}</small>
           </div>}
-          <ObjectTable objects={area.data.objects} onOpen={area.data.meta ? undefined : onOpenObject} />
-          {(area.data.expand || []).map(e => (
-            <div key={e.relation}>
-              <h3 className="h4">顺带展开「{e.relation}」 · {e.objects.length} 个</h3>
+          {area.data.meta?.consistency_detail && (
+            <ConsistencyNotice detail={area.data.meta.consistency_detail}
+              digest={area.data.meta.result_digest} compact/>
+          )}
+          {(() => {
+            const unresolved = (area.data.expand || []).flatMap(edge => edge.unresolved || []);
+            return unresolved.length ? <div className="banner warn" data-unresolved-targets={unresolved.length}>
+              <b>部分展开目标未找到</b>
+              <div>{unresolved.length} 个来源对象没有匹配到下一跳目标，未纳入结果：{unresolved.join("、")}</div>
+            </div> : null;
+          })()}
+          {area.data.meta?.explain ? <p className="muted">这是执行计划，未读取对象数据。</p> :
+            area.data.meta?.outcome === "empty" ? <QueryEmptyNote/> :
+              <ObjectTable objects={area.data.objects} onOpen={area.data.meta ? undefined : onOpenObject} />}
+          {(area.data.meta?.outcome === "ok" || !area.data.meta) && (area.data.expand || []).map(e => (
+            <div key={JSON.stringify(e.path ?? [e.relation])}>
+              <h3 className="h4">顺带展开「{e.path?.join(" → ") ?? e.relation}」 · {e.objects.length} 个</h3>
               <ObjectTable objects={e.objects.map(edge => ({ ...edge.object,
                 properties: { ...edge.object.properties, "关联来源": edge.from } }))}
                 onOpen={area.data.meta ? undefined : onOpenObject} />
@@ -825,14 +849,15 @@ function Stage({ area, onOpenObject, onClear }: { area: Stage; onOpenObject: (r:
       {area.kind === "view" && (
         <>
           {area.meta && <p className="muted">外部只读 · {area.meta.complete?"当前结果完整":"仅显示部分结果，请翻页或缩小范围"} · {area.meta.trace_id}</p>}
-          {area.view.kind === "card"
+          {area.meta?.outcome === "empty" ? <QueryEmptyNote/> :
+            area.view.kind === "card"
             ? <CardGrid objects={area.objects} view={area.view} />
             : area.view.kind === "chart"
               ? <ChartView objects={area.objects} view={area.view} />
               : area.view.kind === "map"
                 ? <MapView objects={area.objects} view={area.view} />
                 : <ObjectTable objects={area.objects} onOpen={onOpenObject} />}
-          {(area.view.kind === "chart" || area.view.kind === "map") && (
+          {area.meta?.outcome !== "empty" && (area.view.kind === "chart" || area.view.kind === "map") && (
             <Collapsible label={`明细数据（${area.objects.length} 个对象）`} defaultOpen={false}>
               <ObjectTable objects={area.objects} onOpen={onOpenObject} />
             </Collapsible>
@@ -910,7 +935,7 @@ function QueryAction({app,alias,view,catalog,onResult,onSaved,onAgent}:{
   app:Application; alias:string; view?:AppView; catalog:QueryCatalog;
   onAgent?:(goal:string)=>void; onResult:(stage:Stage)=>void; onSaved:()=>void;
 }) {
-  const {wid,params} = usePlatform();
+  const {wid,params,go} = usePlatform();
   const plan=catalog.plans.find(p=>p.alias===alias && p.app_id===app.id);
   const [binding,setBinding]=useState(false);
   const [open,setOpen]=useState(false);
@@ -918,16 +943,17 @@ function QueryAction({app,alias,view,catalog,onResult,onSaved,onAgent}:{
   useEffect(()=>{
     if(previousRevision.current!==plan?.revision){
       previousRevision.current=plan?.revision;
-      setValues({});setCursor(null);setOpen(false);
+      setValues({});setCursor(null);setOpen(false);setError(null);
     }
   },[plan?.revision]);
   useEffect(()=>{if(!view && params.alias===alias && plan?.allowed && plan.inputs.length) setOpen(true);},[params.alias]);
   const [values,setValues]=useState<Record<string,string>>({});
   const [cursor,setCursor]=useState<string|number|null>(null);
-  const [error,setError]=useState("");
+  const [error,setError]=useState<unknown>(null);
+  const [failedOp,setFailedOp]=useState<"query"|"explain"|"next">("query");
   const {run,running}=useAction(async(op:"query"|"explain"|"next")=>{
     if(!wid) return;
-    setError("");
+    setError(null);
     try {
       const r=await api.runQuery(wid,app.id,alias,{
         params:plan?parameterValues(plan,values):{},cursor:op==="next"?cursor??undefined:undefined,explain:op==="explain",
@@ -936,11 +962,12 @@ function QueryAction({app,alias,view,catalog,onResult,onSaved,onAgent}:{
       setOpen(false);
       onResult(view && op!=="explain"?{kind:"view",view,objects:r.objects,meta:r.meta}:{kind:"query",alias,data:r});
     } catch(e) {
-      setError((e as Error).message);
+      setError(e);
+      setFailedOp(op);
       setOpen(true);
     }
   },[wid,app.id,alias,view,plan,values,cursor,onResult]);
-  const change=(name:string,value:string)=>{setValues({...values,[name]:value});setCursor(null);setError("");};
+  const change=(name:string,value:string)=>{setValues({...values,[name]:value});setCursor(null);setError(null);};
   const agentGoal = () => {
     const args={app_id:app.id,alias,params:parameterValues(plan!,values)};
     setOpen(false);
@@ -949,6 +976,7 @@ function QueryAction({app,alias,view,catalog,onResult,onSaved,onAgent}:{
   return <>
     {plan&&!view&&<Tag kind={plan.allowed?"ok":"warn"}>{plan.allowed?"外部只读":"未授权"}</Tag>}
     {(!plan||plan.allowed)&&<Btn size="sm" variant="tint" busy={running} onClick={()=>plan ? setOpen(true):void run("query")}>{view?"打开":plan?"参数查询":"运行"}</Btn>}
+    {plan?.allowed && !view && <Btn size="sm" variant="link" onClick={() => go("smartui", {app:app.id, alias})}>智能视图</Btn>}
     {cursor!=null&&<Btn size="sm" busy={running} onClick={()=>void run("next")}>下一页</Btn>}
     {!view&&<Btn size="sm" variant="subtle" onClick={()=>setBinding(true)}>{plan?"管理绑定":"绑定外部数据"}</Btn>}
     {binding&&<ReadBinding appId={app.id} query={app.queries[alias]} catalog={catalog} onClose={()=>setBinding(false)}
@@ -957,7 +985,7 @@ function QueryAction({app,alias,view,catalog,onResult,onSaved,onAgent}:{
       footer={<>
         <Btn busy={running} onClick={()=>void run("query")}>执行查询</Btn>
         {plan&&<Btn variant="subtle" busy={running} onClick={()=>void run("explain")}>查看计划</Btn>}
-        {plan?.allow_agent&& !view && app.lifecycle!=="published" && <Btn variant="subtle" onClick={()=>{try{agentGoal();}catch(e){setError((e as Error).message);}}}>用于智能体</Btn>}
+        {plan?.allow_agent&& !view && app.lifecycle!=="published" && <Btn variant="subtle" onClick={()=>{try{agentGoal();}catch(e){setError(e);}}}>用于智能体</Btn>}
       </>}>
       {plan&&<p className="muted">外部只读 · 绑定 {plan.revision}{plan.window_days ? " · 日期区间最多 "+plan.window_days+" 天，结束日期不含当天":""}</p>}
       {plan?.inputs.map(i=><Field label={i.name} key={i.name} hint={i.property+" "+({eq:"=",gte:"≥",gt:">",lt:"<",lte:"≤"}[i.op]||i.op)}>
@@ -967,7 +995,10 @@ function QueryAction({app,alias,view,catalog,onResult,onSaved,onAgent}:{
             value={values[i.name]||""} onChange={e=>change(i.name,e.target.value)}/>}
       </Field>)}
       {!plan?.inputs.length && <p>使用查询定义中的固定条件。</p>}
-      {error&&<ErrorNote text={error}/>}
+      {error!==null&&<QueryFailureNote error={error}
+        onRetry={()=>void run(failedOp)}
+        onRefresh={onSaved}
+        onEditBinding={()=>{setOpen(false);setBinding(true);}}/>}
     </Drawer>}
   </>;
 }

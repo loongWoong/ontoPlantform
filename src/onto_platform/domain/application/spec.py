@@ -216,6 +216,7 @@ class ApplicationSpec:
     agents: list[dict] = field(default_factory=list)
     capabilities: list[str] = field(default_factory=list)
     ui_artifact: dict = field(default_factory=dict)
+    pages: list[dict] = field(default_factory=list)
 
     @classmethod
     def from_application(cls, app: Application) -> "ApplicationSpec":
@@ -236,6 +237,7 @@ class ApplicationSpec:
             agents=[dict(item) for item in app.agents],
             capabilities=list(app.capabilities),
             ui_artifact=dict(app.ui_artifact),
+            pages=[dict(item) for item in app.pages],
         )
 
     def to_dict(self) -> dict:
@@ -252,6 +254,7 @@ class ApplicationSpec:
             "agents": [dict(agent) for agent in self.agents],
             "capabilities": list(self.capabilities),
             "ui_artifact": dict(self.ui_artifact),
+            "pages": [dict(item) for item in self.pages],
         }
 
     @classmethod
@@ -270,6 +273,7 @@ class ApplicationSpec:
             agents=[dict(item) for item in (data.get("agents") or [])],
             capabilities=[_text(item) for item in (data.get("capabilities") or [])],
             ui_artifact=_mapping(data.get("ui_artifact")),
+            pages=[dict(item) for item in (data.get("pages") or [])],
         )
 
     # ------------------------------------------------------------------

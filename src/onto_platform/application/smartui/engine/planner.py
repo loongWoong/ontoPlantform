@@ -1,7 +1,8 @@
 """Select views from the current ontology and a versioned rule pack."""
 from types import SimpleNamespace
 
-from ..catalog import GOALS, MAX_VIEWS, PERSPECTIVES, SCHEMA_VERSION
+from onto_platform.application.smartui.catalog import (
+    GOALS, MAX_VIEWS, PERSPECTIVES, SCHEMA_VERSION)
 from .models import Intent, derive_capabilities
 from .rules import RulePack, items, matches
 
@@ -17,13 +18,23 @@ KEYWORDS = {
     "comparison": ["比较", "对比"],
     "profile": ["画像", "详情"],
 }
+GOAL_VIEWS = {
+    "trace": ["identity", "relationship", "timeline", "location"],
+    "trend": ["identity", "timeline", "statistics", "state"],
+    "comparison": ["identity", "statistics", "relationship"],
+    "operation": ["identity", "state", "rule", "action"],
+    "profile": ["identity", "relationship", "state"],
+}
 DEFAULT_RULE_PACK = RulePack.from_dict({
     "id": "onto.rules.default", "name": "默认规则包", "version": "1.0.0",
     "budget": {"maxViews": MAX_VIEWS},
     "rules": [{"id": "intent." + goal, "priority": 100 - i,
                "when": {"question.containsAny": words}, "then": {"setGoal": goal}}
               for i, (goal, words) in enumerate(KEYWORDS.items())] +
-             [{"id": "views.default", "when": {}, "then": {"goalViews": list(PERSPECTIVES)}}],
+             [{"id": "views." + goal, "when": {"goal.in": [goal]},
+               "then": {"goalViews": views}} for goal, views in GOAL_VIEWS.items()] +
+             [{"id": "views.default", "when": {"goal.notIn": list(GOAL_VIEWS)},
+               "then": {"goalViews": list(PERSPECTIVES)}}],
 })
 
 

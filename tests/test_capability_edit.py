@@ -73,7 +73,9 @@ def test_update_draft_capability_fields_and_audit(platform, workspace_id):
     assert updated["target_type"] == "TollStation"
     assert f"{updated['target_type']}.{updated['key']}" == "TollStation.tune"
     assert updated["inputs"] == [{
-        "name": "amount", "type": "number", "description": ""}]
+        "name": "amount", "type": "number", "description": "",
+        "required": True, "enum": None, "minimum": None, "maximum": None,
+        "object_type": None}]
     assert updated["implementation"]["source"] == SOURCE_V2
     assert updated["implementation"]["entrypoint"] is None   # not published yet
     assert updated["contract"] == {"effects": ["status"], "idempotent": True}

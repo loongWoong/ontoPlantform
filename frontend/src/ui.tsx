@@ -347,9 +347,16 @@ export function Timeline({ steps }: { steps: AgentStep[] }) {
             <b>{String(i + 1).padStart(2, "0")}</b> {st.thought || "（这一步没有写想法）"}
           </div>
           <div className="mono muted">
-            <Tag kind="plain">{st.action?.tool || "action"}</Tag>{" "}
+            <Tag kind={typeof st.observation === "string"
+              && st.observation.startsWith("tool error:") ? "err" : "plain"}>
+              {st.action?.tool || "action"}
+            </Tag>{" "}
             {JSON.stringify(st.action?.args ?? {})}
           </div>
+          {typeof st.observation === "string"
+            && st.observation.startsWith("tool error:") && (
+            <div className="banner warn">工具调用失败：{st.observation}</div>
+          )}
           {!!st.observation && (
             <pre className="obs">{typeof st.observation === "string"
               ? st.observation : JSON.stringify(st.observation, null, 2)}</pre>

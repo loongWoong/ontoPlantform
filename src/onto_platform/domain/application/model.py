@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 
 VIEW_KINDS = ("table", "card", "chart", "map")
@@ -111,6 +112,11 @@ class Application:
     workspace_id: str
     name: str
     description: str = ""
+    # Stable family id shared by clone/rollback branches.  Publication
+    # snapshots are deduplicated by this id, so rolling back a published
+    # branch still shows the whole application history.  Old rows fall back
+    # to their own id when loaded.
+    lineage_id: str = ""
     views: dict[str, View] = field(default_factory=dict)
     queries: dict[str, QuerySpec] = field(default_factory=dict)
     capabilities: list[str] = field(default_factory=list)  # capability ids
@@ -129,6 +135,10 @@ class Application:
     # version, program_hash, published_at, published_by}.  The presentation
     # lives in the artifact; declarative views/queries stay untouched.
     ui_artifact: dict = field(default_factory=dict)
+    # F06 multi-page contract: pages share typed runtime parameters, bind
+    # filters to views and can carry values to another page.  Old rows load
+    # with an empty list.
+    pages: list[dict] = field(default_factory=list)
     lifecycle: str = "draft"
     created_at: str = ""
     updated_at: str = ""
@@ -139,6 +149,7 @@ class Application:
             "workspace_id": self.workspace_id,
             "name": self.name,
             "description": self.description,
+            "lineage_id": self.lineage_id or self.id,
             "views": {k: v.to_dict() for k, v in self.views.items()},
             "queries": {k: q.to_dict() for k, q in self.queries.items()},
             "capabilities": list(self.capabilities),
@@ -146,6 +157,7 @@ class Application:
             "interactions": [dict(i) for i in self.interactions],
             "objective": dict(self.objective),
             "ui_artifact": dict(self.ui_artifact),
+            "pages": copy.deepcopy(self.pages),
             "lifecycle": self.lifecycle,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -158,6 +170,7 @@ class Application:
             workspace_id=data["workspace_id"],
             name=data["name"],
             description=data.get("description", ""),
+            lineage_id=data.get("lineage_id") or data["id"],
             views={k: View.from_dict(v) for k, v in data.get("views", {}).items()},
             queries={k: QuerySpec.from_dict(q) for k, q in data.get("queries", {}).items()},
             capabilities=list(data.get("capabilities", [])),
@@ -166,6 +179,7 @@ class Application:
             interactions=[dict(i) for i in data.get("interactions", [])],
             objective=dict(data.get("objective") or {}),
             ui_artifact=dict(data.get("ui_artifact") or {}),
+            pages=copy.deepcopy(list(data.get("pages") or [])),
             lifecycle=data.get("lifecycle", "draft"),
             created_at=data.get("created_at", ""),
             updated_at=data.get("updated_at", ""),

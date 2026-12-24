@@ -3,7 +3,7 @@ import re
 from collections import deque
 from dataclasses import asdict, dataclass
 
-from ..catalog import PERSPECTIVES
+from onto_platform.application.smartui.catalog import PERSPECTIVES
 
 
 @dataclass(frozen=True)

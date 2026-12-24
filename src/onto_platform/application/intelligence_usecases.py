@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
 from ..domain.intelligence.model import SemanticIndex
-from ..errors import ValidationError
+from ..errors import QueryNotConfiguredError, ValidationError
 from ..ports.llm import LLMProvider
 from .agent_runner import AgentRunner
 from .common import ApplicationContext
@@ -128,16 +130,19 @@ class RunAgent:
 
     def __call__(self, workspace_id: str, actor: str, goal: str,
                  provider: LLMProvider | None = None,
-                 max_steps: int = 8) -> dict:
+                 max_steps: int = 8,
+                 context: dict | None = None) -> dict:
         self._ctx.require(actor, workspace_id, "viewer")
         effective = provider or self._ctx.llm_for(workspace_id)
         if effective is None:
             raise ValidationError(
-                "no LLM provider configured; save a workspace model in "
-                "Settings or configure the platform")
+                "no LLM provider configured: save a workspace model in "
+                "Settings to run the autonomous agent. Without a model you "
+                "can still use「问一问」deterministic semantic retrieval or "
+                "create a rule from the deterministic rule-pack templates.")
         ontology_data = _ontology_of(self._ctx, workspace_id)
         ontology = _ontology_from_dict(ontology_data)
-        context_text = SemanticIndex.from_ontology(ontology).context_text(ontology)
+        ontology_text = SemanticIndex.from_ontology(ontology).context_text(ontology)
         gateway = self._ctx.gateway_for(workspace_id)
         from .agent_runner import make_audited_invoker
 
@@ -165,20 +170,113 @@ class RunAgent:
         from .application_usecases import RunAppQuery
 
         def named_query(app_id, alias, params):
-            return RunAppQuery(self._ctx)(workspace_id, app_id, actor, alias,
-                                          params=params, agent=True)
+            try:
+                return RunAppQuery(self._ctx)(
+                    workspace_id, app_id, actor, alias, params=params,
+                    agent=True)
+            except QueryNotConfiguredError:
+                # No external read-plan: the named query is an ordinary
+                # runtime object-set query.  The agent flag only gates
+                # external read plans, so this fallback does not bypass it.
+                return RunAppQuery(self._ctx)(
+                    workspace_id, app_id, actor, alias, params=params)
 
+        context = context or {}
+        if not isinstance(context, dict):
+            raise ValidationError("agent context must be an object")
+        if set(context) - {"refs", "sets"}:
+            raise ValidationError(
+                "agent context only supports refs and sets")
+        refs = context.get("refs") or []
+        sets = context.get("sets") or []
+        if (not isinstance(refs, list) or len(refs) > 20
+                or any(not isinstance(ref, str) or "/" not in ref
+                       for ref in refs)):
+            raise ValidationError(
+                "context.refs must be up to 20 Type/Id references")
+        if not isinstance(sets, list) or len(sets) > 10:
+            raise ValidationError(
+                "context.sets must be up to 10 saved sets")
+        context_summary = {"refs": [], "sets": []}
+        context_snippets: list[str] = []
+        for ref in refs:
+            obj = gateway.get_object(ref)
+            if obj is None:
+                context_summary["refs"].append(
+                    {"ref": ref, "status": "not_found"})
+                context_snippets.append(
+                    f"REFERENCED OBJECT {ref}: not found")
+                continue
+            visible = masker(obj, obj.get("type"))
+            if visible is None:
+                context_summary["refs"].append(
+                    {"ref": ref, "status": "not_visible"})
+                context_snippets.append(
+                    f"REFERENCED OBJECT {ref}: not visible to this actor")
+                continue
+            context_summary["refs"].append({
+                "ref": ref, "status": "ok",
+                "object_type": visible.get("type"),
+                "object_id": visible.get("id"),
+            })
+            context_snippets.append(
+                f"REFERENCED OBJECT {ref}:\n"
+                + json.dumps(visible, ensure_ascii=False,
+                             default=str)[:4000])
+        for item in sets:
+            if (not isinstance(item, dict)
+                    or not isinstance(item.get("app_id"), str)
+                    or not isinstance(item.get("alias"), str)):
+                raise ValidationError(
+                    "context.sets entries need app_id and alias")
+            params = item.get("params") or {}
+            if not isinstance(params, dict):
+                raise ValidationError(
+                    "context set params must be an object")
+            entry = {"app_id": item["app_id"], "alias": item["alias"]}
+            try:
+                result = named_query(item["app_id"], item["alias"], params)
+                objects = list(result.get("objects") or [])
+                context_summary["sets"].append({
+                    **entry, "status": "ok", "returned": len(objects),
+                    "param_keys": sorted(params),
+                })
+                context_snippets.append(
+                    f"REFERENCED SET {item['app_id']}/{item['alias']}"
+                    f" ({len(objects)} objects):\n"
+                    + json.dumps(objects[:20], ensure_ascii=False,
+                                 default=str)[:4000])
+            except Exception as exc:  # context failure is evidence, not a crash
+                context_summary["sets"].append({
+                    **entry, "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+                context_snippets.append(
+                    f"REFERENCED SET {item['app_id']}/{item['alias']}: "
+                    f"{type(exc).__name__}: {exc}")
+        context_text = "\n\n".join(context_snippets)
         run = AgentRunner(
-            gateway, effective, context_text, max_steps=max_steps,
+            gateway, effective, ontology_text, max_steps=max_steps,
             # agent actions are governed like any other capability invocation
             invoker=make_audited_invoker(self._ctx, workspace_id, gateway,
                                           actor=actor),
             masker=masker, named_query=named_query,
-        ).run(goal)
+        ).run(goal, context_text=context_text)
         run_dict = run.to_dict()
         run_dict.update({"id": run.run_id, "workspace_id": workspace_id,
                          "actor": actor,
                          "created_at": self._ctx.clock()})
+        run_dict["context"] = context_summary
+        run_dict["tool_calls"] = [
+            {"index": step.index,
+             "tool": str((step.action or {}).get("tool") or ""),
+             "args": (step.action or {}).get("args") or {},
+             "ok": not str(step.observation or "").startswith("tool error:"),
+             "error": (str(step.observation) if
+                       str(step.observation or "").startswith("tool error:")
+                       else "")}
+            for step in run.steps
+        ]
         with self._ctx.transaction():
             self._ctx.save("agent_run", run_dict)
             for step in run.steps:

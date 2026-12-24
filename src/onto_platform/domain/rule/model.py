@@ -150,6 +150,11 @@ class RuleSpec:
     #: by :func:`validate_aggregate`.  ``None`` on plain constraints keeps the
     #: serialized row byte-compatible with pre-P2.5 storage.
     aggregate: dict | None = None
+    #: R03: rules evaluated before this one (same rule ids) and explicit
+    #: conflict pairs.  Empty lists are omitted from serialization so old
+    #: constraint rows keep their historical key set.
+    depends_on: list[str] = field(default_factory=list)
+    conflicts_with: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         data = {
@@ -174,6 +179,10 @@ class RuleSpec:
         # key set; only an aggregate definition adds the new key.
         if self.aggregate is not None:
             data["aggregate"] = copy.deepcopy(self.aggregate)
+        if self.depends_on:
+            data["depends_on"] = list(self.depends_on)
+        if self.conflicts_with:
+            data["conflicts_with"] = list(self.conflicts_with)
         return data
 
     @classmethod
@@ -207,6 +216,8 @@ class RuleSpec:
             updated_at=str(data.get("updated_at") or ""),
             aggregate=(copy.deepcopy(raw_aggregate)
                        if raw_aggregate is not None else None),
+            depends_on=list(data.get("depends_on") or []),
+            conflicts_with=list(data.get("conflicts_with") or []),
         )
 
 
@@ -601,6 +612,18 @@ def validate_rule_definition(rule: RuleSpec, object_spec: object | None) -> list
         else:
             problems.extend(
                 validate_condition(when, properties=properties, where="when"))
+    for field_name in ("depends_on", "conflicts_with"):
+        value = getattr(rule, field_name)
+        if not isinstance(value, list) or any(
+                not isinstance(item, str) or not item.strip()
+                for item in value):
+            problems.append(
+                f"rule {field_name} must be a list of rule ids")
+            continue
+        if len(set(value)) != len(value):
+            problems.append(f"rule {field_name} contains duplicates")
+        if rule.id and rule.id in value:
+            problems.append(f"rule {field_name} must not reference itself")
     return problems
 
 

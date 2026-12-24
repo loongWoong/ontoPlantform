@@ -49,6 +49,22 @@ class ConnectorError(PlatformError):
     """A data source connector failed."""
 
 
+class QueryNotConfiguredError(ValidationError):
+    """An external query has no published read plan yet."""
+
+
+class QueryBindingChangedError(ValidationError):
+    """The published plan or its published ontology/schema changed."""
+
+
+class QueryFieldMismatchError(ValidationError):
+    """Source columns no longer match the owner-published mapping."""
+
+
+class QuerySourceTimeoutError(ConnectorError):
+    """A bounded external read exhausted its time budget."""
+
+
 class RateLimitError(PlatformError):
     """A per-workspace quota / rate limit was exceeded (retry later)."""
 
@@ -85,6 +101,10 @@ ERROR_CLASSES: dict[type, tuple[str, int, bool]] = {
     AccessDeniedError: ("access_denied", 403, False),
     RuntimeUnavailableError: ("runtime_unavailable", 503, True),
     ConnectorError: ("connector", 502, True),
+    QueryNotConfiguredError: ("query_not_configured", 409, True),
+    QueryBindingChangedError: ("query_binding_changed", 409, True),
+    QueryFieldMismatchError: ("query_field_mismatch", 409, False),
+    QuerySourceTimeoutError: ("query_source_timeout", 504, True),
     RateLimitError: ("rate_limited", 429, True),
     ExecutionInProgressError: ("execution_in_progress", 409, True),
     GateError: ("gate_failed", 409, False),

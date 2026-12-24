@@ -215,7 +215,8 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
       // URL 里的空间优先：别人发来的链接不该被本地记忆劫持
       const fromUrl = readHash().urlWid;
       const saved = localStorage.getItem(LS.ws);
-      const next = (fromUrl && list.some(w => w.id === fromUrl)) ? fromUrl
+      if (fromUrl && !list.some(w => w.id === fromUrl)) return null;
+      const next = fromUrl ? fromUrl
         : (prev && list.some(w => w.id === prev)) ? prev
         : list.some(w => w.id === saved) ? saved : (list[0]?.id ?? null);
       if (next) localStorage.setItem(LS.ws, next);
@@ -283,17 +284,39 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     ping();
     const t = setInterval(ping, 20000);
-    const onHash = () => setRoute(readHash());
-    window.addEventListener("hashchange", onHash);
+
     (async () => {
       try { await reloadWorkspaces(); }
       catch (e) { toast((e as ApiError).message, "err"); /* 有意不 rethrow：调用方都是 void run()，
                        错误已经通过 toast 呈现；ConfirmDialog 依赖「抛错时不关闭」的行为 */ }
     })();
-    return () => { clearInterval(t); window.removeEventListener("hashchange", onHash); };
+    return () => clearInterval(t);
   }, [ping, reloadWorkspaces, toast]);
 
-  useEffect(() => { refreshRuntime(); }, [refreshRuntime]);
+  useEffect(() => {
+    const onHash = () => {
+      const next = readHash();
+      if (next.urlWid && next.urlWid !== wid) {
+        const target = workspaces.find(w => w.id === next.urlWid);
+        setWid(target?.id ?? null);
+        if (target) localStorage.setItem(LS.ws, target.id);
+        else toast("此工作空间不存在或无权访问", "err");
+      }
+      setRoute(next);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [wid, workspaces, toast]);
+
+  useEffect(() => {
+    setObjectTypes([]);
+    setRelationTypes([]);
+    setCompleteness(null);
+    setConfirmState(null);
+    setAiOpen(false);
+    setAiContext("");
+    void refreshRuntime();
+  }, [refreshRuntime]);
 
   const setWorkspace = useCallback((id: string) => {
     setWid(id);
@@ -304,6 +327,7 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     const safe = Object.fromEntries(Object.entries(params).filter(([k]) => k === "tab"));
     const hash = hashFor(id, nav, safe);
     if (location.hash !== hash) location.hash = hash;
+    setRoute(readHash());
   }, []);
 
   const clearWorkspace = useCallback(() => {
@@ -312,6 +336,7 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     const { nav } = readHash();
     const hash = hashFor(null, nav);
     if (location.hash !== hash) location.hash = hash;
+    setRoute(readHash());
   }, []);
 
   const go = useCallback((tab: string, params?: Record<string, string>) => {

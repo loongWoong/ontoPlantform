@@ -470,3 +470,44 @@ def test_http_compile_returns_validation_error_for_unknown_workspace(
         {"question": "鲁A12345 为什么异常？", "roles": ["owner"]})
     assert status >= 400
     assert body["error"]
+
+
+def test_goal_driven_selection_and_read_only_actions(platform, workspace_id, monkeypatch):
+    from onto_platform.application.smartui import bridge
+
+    monkeypatch.setattr(bridge, "_ENGINE_MODULES", None)
+    monkeypatch.setattr(bridge, "_engine_candidates", lambda: [])
+    for question, present, absent in [
+        ("车辆轨迹", "relationship", "statistics"),
+        ("查看余额趋势", "statistics", "relationship"),
+        ("处置车辆", "action", "relationship"),
+    ]:
+        result = compile_smart_ui(platform, workspace_id, "admin", question, ["viewer"])
+        views = result["compiled"]["artifacts"]["finalPerspectives"]
+        assert present in views and absent not in views
+        assert not result["bundle"]["state"]["recommendations"]
+
+
+def test_action_rechecks_rule_and_prevents_duplicate_write(http_server, platform):
+    from onto_platform.application.rule_usecases import RuleUseCases
+
+    base, wid = http_server
+    rules = RuleUseCases(platform.ctx)
+    rule = rules.create(wid, "admin", "余额不足", "Vehicle", message="低余额",
+                        condition={"field": "balance", "op": "lt", "value": 120})
+    rules.publish(wid, "admin", rule["id"])
+    path = f"/api/workspaces/{wid}"
+    check = path + "/state/evidence?ref=Vehicle%2FV001"
+    status, before = http_get(base, check)
+    assert status == 200 and before["evaluations"][0]["hit"]
+    body = dict(function="Vehicle.recharge", target="Vehicle/V001",
+                args={"amount": 50}, idempotency_key="recharge-ui-check")
+    status, first = http_post(base, path + "/invoke", body)
+    assert status == 200 and first["status"] == "succeeded"
+    status, second = http_post(base, path + "/invoke", body)
+    assert status == 200 and second["idempotent_replay"]
+    assert first["execution_id"] == second["execution_id"]
+    status, after = http_get(base, check)
+    assert status == 200 and not after["evaluations"][0]["hit"]
+    assert after["object"]["properties"]["balance"] == 150
+    assert after["evaluations"][0]["inputs"] == {"balance": 150}

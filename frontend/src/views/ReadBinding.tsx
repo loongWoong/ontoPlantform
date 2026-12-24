@@ -8,7 +8,9 @@ type Mapping = {
   object_type: string; source_id: string; asset: string; id_field: string;
   fields: { property: string; source_field: string; unit?: string }[];
 };
-type Join = {local: string; remote: string; target: Mapping};
+type Join = {local: string; remote: string; target: Mapping;
+  joins?: Record<string,Join & {direction:string}>};
+const keys = (m:Mapping)=>["$id",...m.fields.map(f=>f.property)];
 type Spec = {
   readers: string[]; root: Mapping; joins?: Record<string,Join>; params?: Record<string,string>;
   allow_agent?: boolean; timeout_ms?: number; max_related?: number; cache_seconds?: number; limit?: number;
@@ -90,7 +92,7 @@ function BindingForm({appId,query,catalog,onClose,onSaved,sources,bound,spec}:{
   const [inputs,setInputs] = useState(Object.entries(spec.params || {}));
   const [error,setError] = useState("");
   const patch = (changes:Partial<Spec>) => setDraft({...draft,...changes});
-  const keys = (m:Mapping)=>["$id",...m.fields.map(f=>f.property)];
+
   const value = {...draft,readers:readers.split(/[,，\s]+/).filter(Boolean),params:Object.fromEntries(inputs)};
   const {run,running} = useAction(async()=>{
     try {
@@ -114,19 +116,17 @@ function BindingForm({appId,query,catalog,onClose,onSaved,sources,bound,spec}:{
     </>}>
     {raw!==null ? <JsonField label="完整配置" value={raw} onChange={setRaw} rows={26}/> : <>
       {!sources.length && <ErrorNote text="请先在数据页连接数据源。"/>}
+      <p className="muted small" data-read-plan-pushdown-hint>
+        高级 JSON 可添加 <code>sort</code>（{"{by, direction}"}）和
+        <code>aggregate</code>（{"{group_by, metrics, offset}"}）下推；字段名用已映射属性名，
+        当前连接器不支持时服务端会拒绝并说明原因。
+      </p>
       <MappingFields obj={catalog.objects[query.object_type]} sources={sources} value={draft.root} onChange={root=>patch({root})}/>
-      {Object.entries(draft.joins||{}).map(([relation,j])=>{
-        const change = (v:Partial<Join>)=>patch({joins:{...draft.joins,[relation]:{...j,...v}}});
-        return <section key={relation} className="flow-section">
-          <h3>展开关系 · {relation} · {query.expand.find(e=>e.relation===relation)?.direction==="in"?"反向":"正向"}</h3>
-          <MappingFields obj={catalog.objects[j.target.object_type]} sources={sources} value={j.target} onChange={target=>change({target})}/>
-          <div className="flow-grid">{(["local","remote"] as const).map(side=>{
-            const m=side==="local"?draft.root:j.target;
-            return <Field key={side} label={m.object_type+" 关联键"}><Select value={j[side]} onChange={e=>change({[side]:e.target.value})}>
-              {keys(m).map(k=><option key={k} value={k}>{k==="$id"?"对象主键":k}</option>)}</Select></Field>;
-          })}</div>
-        </section>;
-      })}
+      {Object.entries(draft.joins||{}).map(([relation,j]) =>
+        <JoinFields key={relation} parent={draft.root} join={j} relation={relation}
+          direction={query.expand.find(e=>e.relation===relation)?.direction || "out"}
+          catalog={catalog} sources={sources} ancestors={[draft.root.object_type]}
+          change={v=>patch({joins:{...draft.joins,[relation]:v}})}/>)}
       <section className="flow-section">
         <div className="flow-heading"><h3>运行参数</h3><Btn size="sm" variant="subtle" onClick={()=>setInputs([...inputs,["","$id"]])}>添加参数</Btn></div>
         {inputs.map(([name,expr],i)=><div className="flow-grid" key={i}>
@@ -151,4 +151,44 @@ function BindingForm({appId,query,catalog,onClose,onSaved,sources,bound,spec}:{
       </section>
     </>}
   </Drawer>;
+}
+
+function JoinFields({parent, join, relation, direction, catalog, sources, ancestors, change}: {
+  parent: Mapping; join: Join; relation: string; direction: string;
+  catalog: QueryCatalog; sources: DataSource[]; ancestors: string[]; change: (join: Join) => void;
+}) {
+  const type = join.target.object_type;
+  const path = [...ancestors,type];
+  const next = connections(catalog.relations,type).filter(edge =>
+    !path.includes(edge.target) && !join.joins?.[edge.relation]);
+  return <section className="flow-section">
+    <h3>第 {ancestors.length} 跳 · {relation} · {direction === "in" ? "反向" : "正向"}</h3>
+    {catalog.objects[type] ? <MappingFields obj={catalog.objects[type]} sources={sources} value={join.target}
+      onChange={target=>change({...join,target})}/> : <ErrorNote text="目标类型已变更，请重新配置关系。"/>}
+    <div className="flow-grid">{(["local","remote"] as const).map(side=>{
+      const m = side==="local" ? parent : join.target;
+      return <Field key={side} label={m.object_type+" 关联键"}>
+        <Select value={join[side]} onChange={e=>change({...join,[side]:e.target.value})}>
+          {keys(m).map(k=><option key={k} value={k}>{k==="$id"?"对象主键":k}</option>)}
+        </Select></Field>;
+    })}</div>
+    {ancestors.length < 3 && next.length > 0 && <div className="btn-row">
+      {next.map(edge => <Btn key={edge.relation} size="sm" variant="subtle" onClick={() =>
+        change({...join, joins:{...join.joins,[edge.relation]:{
+          local:"$id", remote:"$id", direction:edge.direction,
+          target:initial(edge.target,catalog.objects[edge.target])}}})}>
+        继续展开 · {edge.relation} → {edge.target}
+      </Btn>)}
+    </div>}
+    {Object.entries(join.joins ?? {}).map(([name, child]) => <div key={name}>
+      <JoinFields parent={join.target} join={child} relation={name} direction={child.direction}
+        catalog={catalog} sources={sources} ancestors={path} change={v => change({
+          ...join,joins:{...join.joins,[name]:{...v,direction:child.direction}}})}/>
+      <Btn size="sm" variant="link" onClick={() => {
+        const rest = {...join.joins};
+        delete rest[name];
+        change({...join,joins:rest});
+      }}>移除展开 · {name}</Btn>
+    </div>)}
+  </section>;
 }

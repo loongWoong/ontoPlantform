@@ -1,0 +1,224 @@
+{
+  "generated_at": "2026-12-24T09:52:08+00:00",
+  "dimensions": [
+    "驱动",
+    "认证",
+    "TLS",
+    "字段映射",
+    "分页",
+    "超时",
+    "限额"
+  ],
+  "kinds": [
+    {
+      "kind": "mysql",
+      "driver": {
+        "module": "pymysql",
+        "installed": false
+      },
+      "live_environment": {
+        "connected": false,
+        "matching_profiles": 0
+      },
+      "checks": [
+        {
+          "id": "driver",
+          "label": "驱动",
+          "status": "pending_driver"
+        },
+        {
+          "id": "auth",
+          "label": "认证",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "tls",
+          "label": "TLS",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "field_mapping",
+          "label": "字段映射",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "pagination",
+          "label": "分页",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "timeout",
+          "label": "超时",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "limits",
+          "label": "限额",
+          "status": "pending_live_verification"
+        }
+      ],
+      "status": "pending_live_verification"
+    },
+    {
+      "kind": "trino",
+      "driver": {
+        "module": "trino.dbapi",
+        "installed": false
+      },
+      "live_environment": {
+        "connected": false,
+        "matching_profiles": 0
+      },
+      "checks": [
+        {
+          "id": "driver",
+          "label": "驱动",
+          "status": "pending_driver"
+        },
+        {
+          "id": "auth",
+          "label": "认证",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "tls",
+          "label": "TLS",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "field_mapping",
+          "label": "字段映射",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "pagination",
+          "label": "分页",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "timeout",
+          "label": "超时",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "limits",
+          "label": "限额",
+          "status": "pending_live_verification"
+        }
+      ],
+      "status": "pending_live_verification"
+    },
+    {
+      "kind": "elasticsearch",
+      "driver": {
+        "module": "urllib.request",
+        "installed": true
+      },
+      "live_environment": {
+        "connected": false,
+        "matching_profiles": 0
+      },
+      "checks": [
+        {
+          "id": "driver",
+          "label": "驱动",
+          "status": "driver_installed_connection_pending"
+        },
+        {
+          "id": "auth",
+          "label": "认证",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "tls",
+          "label": "TLS",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "field_mapping",
+          "label": "字段映射",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "pagination",
+          "label": "分页",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "timeout",
+          "label": "超时",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "limits",
+          "label": "限额",
+          "status": "pending_live_verification"
+        }
+      ],
+      "status": "pending_live_verification"
+    },
+    {
+      "kind": "rest",
+      "driver": {
+        "module": "urllib.request",
+        "installed": true
+      },
+      "live_environment": {
+        "connected": false,
+        "matching_profiles": 0
+      },
+      "checks": [
+        {
+          "id": "driver",
+          "label": "驱动",
+          "status": "driver_installed_connection_pending"
+        },
+        {
+          "id": "auth",
+          "label": "认证",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "tls",
+          "label": "TLS",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "field_mapping",
+          "label": "字段映射",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "pagination",
+          "label": "分页",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "timeout",
+          "label": "超时",
+          "status": "pending_live_verification"
+        },
+        {
+          "id": "limits",
+          "label": "限额",
+          "status": "pending_live_verification"
+        }
+      ],
+      "status": "pending_live_verification"
+    }
+  ],
+  "live_checks_run": false,
+  "pending_count": 28,
+  "local_contract_tests": [
+    "tests/test_zero_etl.py::test_remote_profiles[mysql]",
+    "tests/test_zero_etl.py::test_remote_profiles[trino]",
+    "tests/test_zero_etl.py::test_remote_profiles[elasticsearch]",
+    "tests/test_zero_etl.py::test_remote_timeouts_do_not_become_generic_connector_errors",
+    "tests/test_zero_etl.py::test_rest_contract",
+    "tests/test_query_pushdown.py::test_unsupported_connector_operations_have_explicit_reasons"
+  ],
+  "profile_environment_present": false,
+  "rest_environment_present": false,
+  "next_step": "Configure non-secret ONTO_QUERY_PROFILES (and a live REST source) then run tests/manual/g03_connector_acceptance.py in the target deployment and repeat driver/auth/TLS/field-mapping/pagination/timeout/limits checks against the real services.",
+  "limitations": "Local mocked tests prove branches only. No live MySQL, Trino, Elasticsearch or REST service was connected in this environment."
+}

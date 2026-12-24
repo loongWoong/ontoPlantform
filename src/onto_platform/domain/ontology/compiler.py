@@ -160,9 +160,16 @@ class OntologyCompiler:
             entry["default"] = prop.default
         if prop.temporal:
             entry["temporal"] = prop.temporal
+        if prop.derived:
+            entry["derived"] = prop.derived
         return entry
 
     def _input_type(self, type_kind: str, function_name: str) -> str:
+        # Capability inputs add two UI/validation kinds. The kernel function
+        # signature carries them as strings; the platform checks the stronger
+        # date/reference contract before it ever reaches the kernel.
+        if type_kind in ("date", "object_ref"):
+            return "string"
         if type_kind not in TYPE_KINDS:
             raise CompilerError(
                 f"{function_name}: unknown input type {type_kind!r}; "

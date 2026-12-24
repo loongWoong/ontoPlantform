@@ -191,13 +191,11 @@ class ExportService:
                     "workspace_id": workspace_id}
             if not scope.filter([flat]):
                 continue
-            masked = apply_field_masks([flat], masks)[0] if masks else flat
-            out = deepcopy(obj)
-            out_props = dict(out.get("properties") or {})
-            for key in list(out_props):
-                if key in masked:
-                    out_props[key] = masked[key]
-            out["properties"] = out_props
+            # Scope uses the envelope. Mask the properties themselves so a
+            # stripped field stays absent and a business "id" keeps its value.
+            out = deepcopy(dict(obj))
+            if masks:
+                out["properties"] = apply_field_masks([out.get("properties") or {}], masks)[0]
             kept.append(out)
         return kept
 

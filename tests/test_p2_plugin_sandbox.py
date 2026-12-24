@@ -8,6 +8,7 @@ limits of the boundary (no network isolation, Windows has no rlimit).
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 import pytest
@@ -283,3 +284,95 @@ def test_use_case_refuses_a_bad_signature_and_external_plugins_disabled(
         if entry.get("action") == "smartui.plugin_sandbox"
     ]
     assert entries == []
+
+
+def test_memory_watchdog_kills_a_runaway_plugin_without_harming_host():
+    if os.name == "nt":
+        pytest.skip("POSIX RSS watchdog is not available on Windows")
+    source = (
+        "import time\n"
+        "def run(payload):\n"
+        "    chunks = []\n"
+        "    for _ in range(80):\n"
+        "        chunk = bytearray(2 * 1024 * 1024)\n"
+        "        chunk[-1] = 1\n"
+        "        chunks.append(chunk)\n"
+        "        time.sleep(0.005)\n"
+        "    return len(chunks)\n"
+    )
+    result = run_python_plugin(
+        source, timeout_seconds=8, memory_limit_mb=64)
+    assert result.ok is False
+    assert result.timed_out is False
+    assert result.exit_code != 0
+    assert "memory limit" in result.error
+    assert result.resource_limits["memoryWatchdog"] is True
+    assert result.resource_limits["memoryExceeded"] is True
+    assert result.resource_limits["peakRssMb"] >= 64
+    # The host is still able to start a clean child immediately afterwards.
+    after = run_python_plugin(ECHO_SOURCE, payload={"k": "ok"})
+    assert after.ok is True and after.result == {"echo": {"k": "ok"}}
+
+
+def test_abrupt_child_exit_is_a_result_and_does_not_take_down_host():
+    source = "import os\ndef run(payload):\n    os._exit(7)\n"
+    result = run_python_plugin(source, timeout_seconds=5)
+    assert result.ok is False
+    assert result.timed_out is False
+    assert result.exit_code == 7
+    assert "exited with code 7" in result.error
+    after = run_python_plugin(ECHO_SOURCE, payload={"still": "alive"})
+    assert after.ok is True and after.result == {"echo": {"still": "alive"}}
+
+
+def test_huge_plugin_stdout_is_capped_and_does_not_change_the_result():
+    source = (
+        "def run(payload):\n"
+        "    print('noise' * 600000)\n"
+        "    return 'still-clean'\n"
+    )
+    result = run_python_plugin(source, timeout_seconds=8)
+    assert result.ok is True
+    assert result.result == "still-clean"
+    assert len(result.stderr_excerpt) <= 2048
+    assert "SANDBOX_RESULT" in result.stdout_excerpt
+
+
+def test_posix_file_and_fd_limits_survive_an_as_limit_failure():
+    if os.name == "nt":
+        pytest.skip("POSIX resource limits only")
+    source = (
+        "def run(payload):\n"
+        "    import resource\n"
+        "    return {name: list(resource.getrlimit(getattr(resource, name)))\n"
+        "            for name in ('RLIMIT_CPU', 'RLIMIT_FSIZE', 'RLIMIT_NOFILE')}\n"
+    )
+    result = run_python_plugin(source, timeout_seconds=2, memory_limit_mb=64)
+    assert result.ok is True, result.error
+    assert result.result["RLIMIT_FSIZE"] == [MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES]
+    assert result.result["RLIMIT_NOFILE"] == [64, 64]
+    assert result.result["RLIMIT_CPU"][0] >= 3
+    assert result.resource_limits["memoryWatchdog"] is True
+
+
+def test_failed_sandbox_run_is_audited_with_timeout_detail(
+        platform, empty_workspace, tmp_path, monkeypatch):
+    monkeypatch.setenv("ONTO_SMARTUI_EXTERNAL_PLUGINS", "1")
+    monkeypatch.setenv("ONTO_SMARTUI_PLUGIN_SECRET", "test-secret")
+    source = "def run(payload):\n    while True:\n        pass\n"
+    root, manifest, signature = _write_package(tmp_path, source)
+    result = SandboxUseCases(platform.ctx).run_package(
+        empty_workspace, "admin", root, signature, timeout_seconds=0.2)
+    assert result.ok is False
+    assert result.timed_out is True
+    entries = [
+        entry for entry in platform.ctx.audit.list(empty_workspace)
+        if entry.get("action") == "smartui.plugin_sandbox"
+    ]
+    assert entries
+    last = entries[-1]
+    assert last["target"] == manifest["id"]
+    assert last["detail"]["ok"] is False
+    assert last["detail"]["timed_out"] is True
+    assert "timed out" in last["detail"]["error"]
+    assert last["detail"]["isolation"]["network"] == "not-enforced"

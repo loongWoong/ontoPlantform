@@ -22,10 +22,12 @@ generation_view = _studio.generation_view
 get_generation = _studio.get_generation
 list_drafts = _studio.list_drafts
 list_generations = _studio.list_generations
+local_edit_generation = _studio.local_edit_generation
 publish_generation = _studio.publish_generation
 refine_generation = _studio.refine_generation
 start_generation = _studio.start_generation
 studio_enabled = _studio.studio_enabled
+undo_generation = _studio.undo_generation
 update_draft = _studio.update_draft
 
 

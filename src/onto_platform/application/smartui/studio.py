@@ -25,6 +25,7 @@ Safety rules (see ``docs/smart-ui-llm-generation.md``):
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import json
 import os
 import threading
@@ -1244,6 +1245,218 @@ def refine_generation(platform, workspace_id: str, actor: str,
         pack_id=str(parent.get("pack_id") or ""),
         rule_pack_id=str(parent.get("rule_pack_id") or ""),
     )
+
+
+def _local_view_blueprint(platform, workspace_id: str, actor: str,
+                          parent: dict, patch: dict) -> dict[str, Any]:
+    """Return a copied blueprint with exactly one view's title/options changed."""
+    blueprint = parent.get("blueprint") or {}
+    if not isinstance(patch, dict):
+        raise ValidationError("patch must be an object")
+    unknown = sorted(set(patch) - {"perspective", "title", "options"})
+    if unknown:
+        raise ValidationError(
+            "local edit can only change perspective/title/options: "
+            + ", ".join(unknown))
+    perspective = str(patch.get("perspective") or "").strip()
+    if not perspective:
+        raise ValidationError("perspective is required")
+    views = blueprint.get("views") or []
+    index = next((i for i, item in enumerate(views)
+                  if isinstance(item, dict)
+                  and item.get("perspective") == perspective), None)
+    if index is None:
+        raise ValidationError(f"unknown view perspective: {perspective!r}")
+    if "title" not in patch and "options" not in patch:
+        raise ValidationError("title or options is required for a local edit")
+    candidate = copy.deepcopy(blueprint)
+    view = candidate["views"][index]
+    if "title" in patch:
+        title = patch.get("title")
+        if title is not None and not isinstance(title, str):
+            raise ValidationError("view title must be a string")
+        title = str(title or "").strip()
+        if len(title) > 64:
+            raise ValidationError("view title must be at most 64 characters")
+        if title:
+            view["title"] = title
+        else:
+            view.pop("title", None)
+    if "options" in patch:
+        raw = patch.get("options")
+        if not isinstance(raw, dict):
+            raise ValidationError("view options must be an object")
+        snapshot = smart_ui_snapshot(
+            platform, workspace_id, actor, focus=parent.get("focus"))
+        object_name = str((candidate.get("context") or {}).get("object") or "")
+        obj = snapshot["ontology"].object(object_name)
+        if obj is None:
+            raise ValidationError(f"unknown blueprint object: {object_name!r}")
+        pruned: list[dict[str, Any]] = []
+        normalized = normalize_view_options(
+            raw, obj, perspective, pruned, platform=platform)
+        if pruned:
+            raise ValidationError("组件配置无效：" + "；".join(
+                str(item.get("reason") or item.get("key") or "非法配置")
+                for item in pruned))
+        view["options"] = normalized
+    if candidate == blueprint:
+        raise ValidationError("组件配置没有变化")
+    return candidate
+
+
+def _save_local_successor(platform, workspace_id: str, actor: str,
+                          parent: dict, blueprint: dict[str, Any],
+                          instruction: str, local_info: dict[str, Any]) -> dict[str, Any]:
+    """Persist a synchronous, model-free child generation and compile its blueprint."""
+    started = time.perf_counter()
+    question = str(parent.get("question") or "")
+    roles = list(parent.get("roles") or [])
+    snapshot = smart_ui_snapshot(
+        platform, workspace_id, actor, focus=parent.get("focus"))
+    compiled = compile_smart_ui_blueprint(
+        platform, workspace_id, actor, question, roles, blueprint,
+        snapshot=snapshot)["compiled"]
+    host = getattr(platform, "smartui", None)
+    generation_id = _new_id("gen")
+    now = _now()
+    plugin_lock = (host.execution_lock_dicts()
+                   if host is not None else copy.deepcopy(parent.get("plugin_lock") or []))
+    steps = [
+        _step("context", "沿用当前上下文"),
+        _step("propose", "局部组件配置（未调用模型）"),
+        _step("adjudicate", "组件配置校验"),
+        _step("compile", "确定性编译"),
+        _step("ready", "预览已就绪"),
+    ]
+    details = {
+        "context": "对象、焦点、角色与上一版一致",
+        "propose": str(local_info.get("instruction") or "只修改所选组件"),
+        "adjudicate": "只校验所选视角的标题和选项",
+        "compile": f"{len(blueprint.get('views') or [])} 个视角",
+        "ready": "局部修改已生成新版本",
+    }
+    for step in steps:
+        step["status"] = "ok"
+        step["detail"] = details.get(step["key"], "")
+    artifact_meta = dict(compiled.get("artifacts") or {},
+                         pluginLock=plugin_lock)
+    if host is not None:
+        artifact_meta["engineDescriptors"] = host.engine_descriptor_dicts()
+        artifact_meta["renderers"] = host.renderer_dicts()
+    trace = {
+        "programHash": compiled.get("programHash"),
+        "engineVersion": (compiled.get("artifacts") or {}).get(
+            "engineVersion", ENGINE_VERSION),
+        "ontologyVersion": snapshot["ontology"].ontology_version,
+        "pluginLock": plugin_lock,
+        "workspacePack": copy.deepcopy(parent.get("pack")),
+        "mode": "local",
+        "localEdit": copy.deepcopy(local_info),
+    }
+    row: dict[str, Any] = {
+        **copy.deepcopy(parent),
+        "id": generation_id,
+        "workspace_id": workspace_id,
+        "actor": actor,
+        "question": question,
+        "instruction": instruction,
+        "roles": roles,
+        "mode": "local",
+        "requested_mode": "local",
+        "status": "succeeded",
+        "parent_id": parent.get("id"),
+        "version": int(parent.get("version") or 1) + 1,
+        "created_at": now,
+        "updated_at": now,
+        "finished_at": now,
+        "steps": steps,
+        "proposal": None,
+        "blueprint": copy.deepcopy(blueprint),
+        "program": compiled.get("program"),
+        "artifacts": artifact_meta,
+        "validation": {
+            "ok": True,
+            "checks": [
+                {"key": "local", "label": "局部组件配置", "status": "ok",
+                 "detail": str(local_info.get("perspective") or "")},
+                {"key": "compile", "label": "确定性编译", "status": "ok",
+                 "detail": f"{len(blueprint.get('views') or [])} 个视角"},
+            ],
+            "pruned": [],
+        },
+        "trace": trace,
+        "metrics": {"totalMs": _ms(started),
+                    "compileMs": compiled.get("compileMs")},
+        "view_count": len(blueprint.get("views") or []),
+        "error": None,
+        "draft_id": None,
+        "published_application_id": None,
+        "plugin_lock": plugin_lock,
+        "rule_trace": artifact_meta.get("ruleTrace") or {},
+        "clarify": artifact_meta.get("clarify") or [],
+        "budget": {"maxPromptBytes": MAX_PROMPT_BYTES},
+    }
+    _save(platform, row)
+    platform.ctx.audit_event(
+        actor, workspace_id, "smart_ui.local_edit", generation_id, {
+            "parent_id": parent.get("id"),
+            "perspective": local_info.get("perspective"),
+            "kind": local_info.get("kind", "patch"),
+            "changes": sorted(local_info.get("changed_fields") or []),
+        })
+    return get_generation(platform, workspace_id, actor, generation_id)
+
+
+def local_edit_generation(platform, workspace_id: str, actor: str,
+                         generation_id: str, patch: dict,
+                         *, dry_run: bool = False) -> dict[str, Any]:
+    """Single-component local edit without calling a model.
+
+    A successful apply creates a normal child generation with parent lineage
+    and the existing blueprint diff.  ``dry_run`` returns that diff without
+    persisting anything so the console can preview before applying.
+    """
+    if not studio_enabled():
+        raise ValidationError("smart-UI Studio is disabled (ONTO_SMART_UI_STUDIO=off)")
+    platform.ctx.require(actor, workspace_id, "editor")
+    parent = _get(platform, workspace_id, generation_id)
+    if parent.get("status") != "succeeded" or not parent.get("blueprint"):
+        raise ValidationError("只能修改已成功生成的版本")
+    blueprint = _local_view_blueprint(
+        platform, workspace_id, actor, parent, patch)
+    diff = _blueprint_diff(parent["blueprint"], blueprint)
+    if dry_run:
+        return {"dry_run": True, "diff": diff, "blueprint": blueprint}
+    perspective = str(patch.get("perspective") or "")
+    fields = [name for name in ("title", "options") if name in patch]
+    instruction = f"局部配置 · {perspective} · {'/'.join(fields)}"
+    return _save_local_successor(
+        platform, workspace_id, actor, parent, blueprint, instruction,
+        {"kind": "patch", "perspective": perspective,
+         "changed_fields": fields, "instruction": instruction})
+
+
+def undo_generation(platform, workspace_id: str, actor: str,
+                    generation_id: str) -> dict[str, Any]:
+    """Undo the last blueprint change as a new auditable child version."""
+    if not studio_enabled():
+        raise ValidationError("smart-UI Studio is disabled (ONTO_SMART_UI_STUDIO=off)")
+    platform.ctx.require(actor, workspace_id, "editor")
+    current = _get(platform, workspace_id, generation_id)
+    parent_id = current.get("parent_id")
+    if not parent_id:
+        raise ValidationError("没有上一版可以撤销")
+    parent = platform.ctx.repo.get(GENERATION_KIND, workspace_id, parent_id)
+    if parent is None or parent.get("status") != "succeeded" or not parent.get("blueprint"):
+        raise ValidationError("上一版没有可恢复的蓝图")
+    instruction = f"撤销到 v{parent.get('version')}"
+    return _save_local_successor(
+        platform, workspace_id, actor, current,
+        copy.deepcopy(parent["blueprint"]), instruction,
+        {"kind": "undo", "perspective": "",
+         "changed_fields": ["blueprint"], "instruction": instruction,
+         "restored_from": parent.get("id")})
 
 
 def _drafts(platform, workspace_id: str) -> list[dict]:

@@ -7,7 +7,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from ...errors import ConnectorError, ValidationError
+from ...errors import ConnectorError, QueryFieldMismatchError, ValidationError
 from ...ports.query import Scan
 
 OPS = {"eq": "=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<=", "in": "IN"}
@@ -26,13 +26,48 @@ def statement(table, request):
         placeholders = ",".join("?" for _ in values)
         clauses.append(f"{identifier(field)} {OPS[op]} ({placeholders})")
         args.extend(values)
-    cols = ",".join(map(identifier, request.columns))
     where = " AND ".join(clauses) or "1"
+    order = identifier(request.order_by or request.key)
+    direction = "DESC" if request.descending else "ASC"
+    if request.aggregates:
+        select = [identifier(name) for name in request.group_by]
+        for alias, op, field in request.aggregates:
+            if op == "count":
+                expr = "COUNT(*)" if not field else f"COUNT({identifier(field)})"
+            else:
+                expr = f"{op.upper()}({identifier(field)})"
+            select.append(f"{expr} AS {identifier(alias)}")
+        cols = ",".join(select)
+        group = (" GROUP BY " + ",".join(map(identifier, request.group_by))
+                 if request.group_by else "")
+        # For aggregates an explicit sort is optional; group keys make the
+        # result deterministic when the caller did not ask for one.
+        if request.order_by:
+            order_clause = f" ORDER BY {order} {direction}"
+        elif request.group_by:
+            order_clause = " ORDER BY " + ",".join(
+                identifier(name) for name in request.group_by)
+        else:
+            order_clause = ""
+        if request.offset:
+            return (f"SELECT {cols} FROM {identifier(table)} WHERE {where}"
+                    f"{group}{order_clause} LIMIT ? OFFSET ?",
+                    [*args, request.limit, request.offset])
+        return (f"SELECT {cols} FROM {identifier(table)} WHERE {where}"
+                f"{group}{order_clause} LIMIT ?", [*args, request.limit])
+    cols = ",".join(map(identifier, request.columns))
+    if request.offset:
+        return (f"SELECT {cols} FROM {identifier(table)} WHERE {where} "
+                f"ORDER BY {order} {direction} LIMIT ? OFFSET ?",
+                [*args, request.limit, request.offset])
     return (f"SELECT {cols} FROM {identifier(table)} WHERE {where} "
-            f"ORDER BY {identifier(request.key)} LIMIT ?", [*args, request.limit])
+            f"ORDER BY {order} {direction} LIMIT ?",
+            [*args, request.limit])
 
 
 class SQLiteReader:
+    capabilities = frozenset({"filter", "sort", "pagination", "aggregate"})
+
     def __init__(self, config, asset):
         self.uri = Path(config["path"]).resolve().as_uri() + "?mode=ro"
         self.table = asset.get("table")
@@ -48,13 +83,17 @@ class SQLiteReader:
             # SQLite can interpret an unknown quoted column as a string literal.
             columns = {r[1] for r in db.execute("SELECT * FROM pragma_table_info(?)", (self.table,))}
             if not set(request.columns) <= columns:
-                raise ValidationError("source column drift")
+                missing = sorted(set(request.columns) - columns)
+                raise QueryFieldMismatchError(
+                    "source column drift: missing " + ", ".join(missing))
             return [dict(r) for r in db.execute(*statement(self.table, request))]
         finally:
             db.close()
 
 
 class StaticReader:
+    capabilities = frozenset({"filter", "sort", "pagination", "aggregate"})
+
     def __init__(self, config, asset):
         self.rows = asset["rows"]
 
@@ -81,6 +120,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class RestReader:
     """Explicit contract: GET with JSON scan and bounded, ordered rows."""
+    capabilities = frozenset({"filter"})
+
     def __init__(self, config, asset):
         self.url = config["base_url"].rstrip("/") + "/" + asset["path"].lstrip("/")
         self.headers = config.get("headers", {})

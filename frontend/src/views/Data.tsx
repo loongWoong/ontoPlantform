@@ -2,8 +2,8 @@ import { MappingFields } from "./ReadBinding";
 import { useState } from "react";
 import { ArrowClockwise, PencilSimple, Plugs, PlugsConnected, Table, Trash } from "@phosphor-icons/react";
 import {
-  api, assetNames, type DataAsset, type DataSource, type PreviewResult,
-  type Projection, type ProjectionRun, type SourceTestResult,
+  api, assetNames, type DataAsset, type DataSource, type DataSourceDiagnostic,
+  type PreviewResult, type Projection, type ProjectionRun, type SourceTestResult,
 } from "../api";
 import { useAction, usePlatform } from "../store";
 import {
@@ -19,6 +19,7 @@ export function DataView() {
   const [preview, setPreview] = useState<DataSource | null>(null);
   const [connectOpen, setConnectOpen] = useState(false);
   const [editSource, setEditSource] = useState<DataSource | null>(null);
+  const [diagnosis, setDiagnosis] = useState<{ source: DataSource; result: DataSourceDiagnostic } | null>(null);
   const [editProjection, setEditProjection] = useState<Projection | null>(null);
   const [lastRun, setLastRun] = useState<{ name: string; run: ProjectionRun } | null>(null);
 
@@ -61,6 +62,12 @@ export function DataView() {
     const res: SourceTestResult = await api.testSource(wid, d.id);
     const when = res.tested_at ? `，测试于 ${formatLocal(res.tested_at)}` : "";
     toast(`连接正常：${d.name}（${labelOf(KIND_LABEL, res.kind || d.kind)}）${when}`, "ok");
+  }, [wid]);
+
+  const { run: diagnoseSource, running: diagnosing } = useAction(async (d: DataSource) => {
+    if (!wid) return;
+    const result = await api.diagnoseSource(wid, d.id);
+    setDiagnosis({ source: d, result });
   }, [wid]);
 
   const { run: deleteProjection, running: deletingProjection } = useAction(async (p: Projection) => {
@@ -132,6 +139,11 @@ export function DataView() {
                              aria-label={`测试连接 ${d.name}`} title="只做连通性检查，不改配置"
                              onClick={() => void testSource(d)}>
                           <Plugs size={12} /> 测试连接
+                        </Btn>
+                        <Btn size="sm" variant="subtle" disabled={diagnosing}
+                             aria-label={`诊断数据源 ${d.name}`} title="连接、字段、映射与只读读取诊断"
+                             onClick={() => void diagnoseSource(d)}>
+                          <PlugsConnected size={12} /> 诊断
                         </Btn>
                         <Btn size="sm" variant="subtle" disabled={deletingSource}
                              aria-label={`删除数据源 ${d.name}`}
@@ -253,6 +265,7 @@ export function DataView() {
       </div>
 
       {preview && <PreviewDrawer source={preview} onClose={() => setPreview(null)} />}
+      {diagnosis && <DiagnoseDrawer data={diagnosis} onClose={() => setDiagnosis(null)} />}
       {editSource && wid && (
         <SourceEditDrawer wid={wid} source={editSource}
                           onClose={() => setEditSource(null)}
@@ -273,6 +286,167 @@ function importAssets(d:DataSource) {
     (d.kind==="rest" && a.config?.protocol!=="scan-v1")).map(a=>a.name);
 }
 const PREVIEW_LIMIT = 20;
+
+function DiagnoseDrawer({ data, onClose }: {
+  data: { source: DataSource; result: DataSourceDiagnostic }; onClose: () => void;
+}) {
+  const { source, result } = data;
+  const connection = result.connection;
+  const projectionChecks = result.bindings.filter(item => item.kind === "projection");
+  return (
+    <Drawer title={`数据源诊断 · ${source.name}`}
+            sub={`${labelOf(KIND_LABEL, source.kind)} · 诊断时间 ${formatLocal(result.tested_at)}`}
+            onClose={onClose} wide
+            footer={<div className="btn-row flat">
+              <Btn variant="subtle" onClick={onClose}>关闭</Btn>
+            </div>}>
+      <div className="banner info">
+        诊断只读取源数据并检查记录，不会写入运行时的对象；每次诊断保存一份字段快照用于下次比较。
+      </div>
+      <div className="chips">
+        <Tag kind={result.states.configured ? "ok" : "plain"}>已配置</Tag>
+        <Tag kind={result.states.bound ? "ok" : "plain"}>
+          {result.states.bound ? "已绑定" : "未绑定"}
+        </Tag>
+        <Tag kind={result.states.executed_success ? "ok" : "warn"}>
+          {result.states.executed_success ? "执行成功" : "未执行成功"}
+        </Tag>
+        {result.previous_snapshot && <Tag kind="plain">已有字段基线</Tag>}
+      </div>
+
+      <section className="flow-section">
+        <h3 className="h4">连接诊断</h3>
+        <div className="chips">
+          <Tag kind={connection.ok ? "ok" : "err"}>
+            {connection.ok ? "连接正常" : "连接失败"}
+          </Tag>
+          {connection.tested_at && <span className="muted small">测试于 {formatLocal(connection.tested_at)}</span>}
+        </div>
+        {connection.error && <ErrorNote text={`连接失败：${connection.error}`} />}
+        {result.issues.length > 0 && (
+          <ul className="doc-list">
+            {result.issues.map((item, index) => (
+              <li key={index}><span className="mono small">{item.kind} · {item.severity}</span> {item.message}</li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {result.read_only && (
+        <section className="flow-section">
+          <h3 className="h4">只读查询验证</h3>
+          <div className="chips">
+            <Tag kind={result.read_only.ok ? "ok" : "warn"}>
+              {result.read_only.ok ? "只读读取通过" : "只读读取未通过"}
+            </Tag>
+            <Tag kind="plain">读取 {result.read_only.checked_assets} 个数据表</Tag>
+            <Tag kind={result.read_only.runtime_unchanged ? "ok" : "err"}>
+              {result.read_only.runtime_unchanged ? "运行时对象数前后一致" : "运行时对象数发生变化"}
+            </Tag>
+          </div>
+          <p className="muted small mono">
+            诊断前 {JSON.stringify(result.read_only.before)} → 诊断后 {JSON.stringify(result.read_only.after)}
+          </p>
+        </section>
+      )}
+
+      <section className="flow-section">
+        <h3 className="h4">元数据发现</h3>
+        {!result.assets.length && <p className="muted">连接未通过，未读取数据表元数据。</p>}
+        {result.assets.map(asset => (
+          <div key={asset.name} className="flow-section">
+            <h4 className="h4">
+              {asset.name}
+              <Tag kind={asset.ok ? "plain" : "err"}>
+                {asset.ok ? `${asset.row_count} 行 · ${asset.columns.length} 列` : "读取失败"}
+              </Tag>
+            </h4>
+            {asset.error && <ErrorNote text={asset.error} />}
+            {asset.ok && (
+              <TableWrap auto>
+                <table>
+                  <thead><tr><th>字段</th><th>类型</th><th>非空</th><th>空值</th><th>样例</th></tr></thead>
+                  <tbody>
+                    {asset.column_details.map(column => (
+                      <tr key={column.name}>
+                        <td className="mono">{column.name}</td>
+                        <td>{column.type}</td>
+                        <td className="mono">{column.non_null}</td>
+                        <td className="mono">{column.null_count}</td>
+                        <td className="wrap">{asset.samples[column.name]?.map(value => String(value)).join("、") || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableWrap>
+            )}
+          </div>
+        ))}
+      </section>
+
+      <section className="flow-section">
+        <h3 className="h4">字段变化</h3>
+        {result.field_changes.map(change => (
+          <div key={change.asset}>
+            <b>{change.asset}</b>
+            {change.baseline ? <span className="muted"> · 首次诊断，已建立字段基线</span> : (
+              <span className="muted">
+                {" "}· 新增 {change.added.length ? change.added.join("、") : "无"}
+                {" "}· 移除 {change.removed.length ? change.removed.join("、") : "无"}
+                {change.type_changes.length > 0 && " · " + change.type_changes.map(item =>
+                  `${item.column} ${item.before} → ${item.after}`).join("、")}
+              </span>
+            )}
+          </div>
+        ))}
+      </section>
+
+      <section className="flow-section">
+        <h3 className="h4">映射绑定检查</h3>
+        {!projectionChecks.length && !result.read_plans.length && (
+          <p className="muted">没有映射或只读查询引用这个数据源。</p>
+        )}
+        {projectionChecks.map(binding => (
+          <div key={binding.id} className="flow-section">
+            <b>{binding.name}</b>{" "}
+            <Tag kind={binding.executed_success ? "ok" : binding.status === "never_run" ? "plain" : "warn"}>
+              {binding.status === "never_run" ? "尚未同步" : binding.status}
+            </Tag>
+            {binding.bound_assets?.length && (
+              <span className="muted small"> · 覆盖 {binding.bound_assets.join("、")}</span>
+            )}
+            {binding.last_run && (
+              <p className="muted small mono">
+                最近运行 {binding.last_run.id || "–"} · 写入 {binding.last_run.objects_upserted ?? 0} 对象
+                {binding.last_run.error ? ` · ${binding.last_run.error}` : ""}
+              </p>
+            )}
+            {binding.quality && (
+              <p className="muted small">
+                映射行 {binding.quality.mapped_rows} · 缺主键 {binding.quality.missing_ids}
+                {" "}· 重复主键 {binding.quality.duplicate_ids}
+              </p>
+            )}
+            {!!binding.issues?.length && (
+              <ul className="doc-list">
+                {binding.issues.map((item, index) => (
+                  <li key={index}><span className="mono small">{item.severity} · {item.code}</span> {item.message}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ))}
+        {result.read_plans.map(plan => (
+          <div key={plan.id || `${plan.app_id}/${plan.alias}`}>
+            <b>只读查询</b>{" "}
+            <span className="mono small">{plan.app_id} / {plan.alias}</span>{" "}
+            <Tag kind="plain">已绑定</Tag>
+          </div>
+        ))}
+      </section>
+    </Drawer>
+  );
+}
 
 function PreviewDrawer({ source, onClose }: { source: DataSource; onClose: () => void }) {
   const { wid, toast } = usePlatform();

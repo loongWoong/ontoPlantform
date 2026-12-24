@@ -22,6 +22,7 @@ from .model import (
     PropertySpec,
     normalize_cardinality,
 )
+from .derived import validate_derived_expression
 
 _IDENTIFIER_OK = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 _SCALAR_KINDS = ("string", "number", "integer", "boolean", "datetime")
@@ -49,8 +50,17 @@ def validate_ontology(ontology: Ontology) -> list[str]:
             )
         _validate_identity(otype, problems)
         _validate_state_machine(otype, problems)
+        derived_names = {name for name, prop in otype.properties.items()
+                         if prop.derived}
         for prop in otype.properties.values():
             problems.extend(_validate_property(otype.name, prop))
+            if prop.derived:
+                allowed = {name for name, candidate in otype.properties.items()
+                           if name != prop.name
+                           and name not in derived_names}
+                for message in validate_derived_expression(
+                        prop.derived, allowed):
+                    problems.append(f"{otype.name}.{prop.name}: {message}")
         if otype.category == "event":
             occurred = otype.properties.get("occurred_at")
             if occurred is None or occurred.type != "datetime":
@@ -176,6 +186,13 @@ def _validate_property(otype: str, prop: PropertySpec) -> list[str]:
         )
     if prop.unique and prop.type not in _SCALAR_KINDS:
         problems.append(f"{where}: unique only applies to scalar types")
+    if prop.derived:
+        if prop.required:
+            problems.append(f"{where}: derived properties cannot be required")
+        if prop.default is not None:
+            problems.append(f"{where}: derived properties cannot have a default")
+        if prop.unique:
+            problems.append(f"{where}: derived properties cannot be unique")
     return problems
 
 
@@ -309,6 +326,10 @@ def _validate_identity(otype, problems: list[str]) -> None:
                 f"{where}: field {field_name!r} must be string/integer, "
                 f"got {prop.type!r}"
             )
+        if prop.derived:
+            problems.append(
+                f"{where}: field {field_name!r} is derived and cannot be "
+                "used as an identity key")
         if prop.required is False:
             problems.append(
                 f"{where}: field {field_name!r} must be required "
@@ -338,6 +359,10 @@ def _validate_state_machine(otype, problems: list[str]) -> None:
         problems.append(f"{where}: 'transitions' must be a non-empty object")
         return
     declared = set(otype.properties[field_name].enum or [])
+    if otype.properties[field_name].derived:
+        problems.append(
+            f"{where}: field {field_name!r} is derived and cannot drive "
+            "the lifecycle state machine")
     for source, targets in transitions.items():
         if not isinstance(targets, list) or not targets:
             problems.append(f"{where}: transitions[{source!r}] must be a non-empty list")

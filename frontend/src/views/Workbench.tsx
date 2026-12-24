@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { ArrowRight, ArrowClockwise, Plus } from "@phosphor-icons/react";
 import {
   api, type Application, type Capability, type Projection, type QueryCatalog, type AuditEvent, type DomainEvent, type Ontology, type ReleaseList,
-  type RuntimeDescribe, type SloReport, type WorkspaceMetrics,
+  type RuntimeDescribe, type SloReport, type Todo, type WorkspaceMetrics,
 } from "../api";
 import { useAction, usePlatform } from "../store";
 import {
@@ -15,6 +15,7 @@ import { StatusBadge } from "../components/StatusBadge";
 import { DataQuality } from "../components/DataQuality";
 import { aggregateSloStatus, deliveryStatus } from "../lib/status";
 import { formatLocal, formatWindow } from "../lib/time";
+import { auditFocusKey } from "../lib/audit";
 
 interface Bundle {
   ont: Ontology | null;
@@ -34,6 +35,8 @@ interface Bundle {
   metrics: WorkspaceMetrics | null;
   slo: SloReport | null;
   releases: ReleaseList | null;
+  todos: Todo[];
+  partialErrors: string[];
 }
 
 interface NextStep {
@@ -42,7 +45,8 @@ interface NextStep {
 
 /** 工作台：五步主流程 + 真实计数 + 下一步直达，不展示任何假数据。 */
 export function Workbench() {
-  const { wid, workspaceName, go, toast, reloadWorkspaces, setWorkspace, online, refreshRuntime } = usePlatform();
+  const { wid, workspaceName, go, toast, reloadWorkspaces, setWorkspace, online, refreshRuntime,
+    objectTypes: runtimeObjectTypes } = usePlatform();
   const [name, setName] = useState("");
   const [refreshing, setRefreshing] = useState(false);
 
@@ -59,21 +63,30 @@ export function Workbench() {
 
   const bundle = useLoad<Bundle | null>(async () => {
     if (!wid) return null;
+    const partialErrors: string[] = [];
+    const safely = async <T,>(label: string, task: Promise<T>, fallback: T): Promise<T> => {
+      try { return await task; }
+      catch (e) {
+        partialErrors.push(`${label}：${(e as Error).message || String(e)}`);
+        return fallback;
+      }
+    };
     const [ont, rt, sources, projections, caps, apps, audit, events, metrics, slo, releases, catalog] =
       await Promise.all([
-        api.ontology(wid).catch(() => null),
-        api.runtime(wid).catch(() => null),
-        api.datasources(wid).catch(() => []),
-        api.projections(wid).catch(() => []),
-        api.capabilities(wid).catch(() => []),
-        api.applications(wid).catch(() => []),
-        api.audit(wid, 6).catch(() => [] as AuditEvent[]),
-        api.events(wid, 6).catch(() => [] as DomainEvent[]),
-        api.metrics(wid).catch(() => null),
-        api.slo(wid).catch(() => null),
-        api.releases(wid).catch(() => null),
-        api.queryCatalog(wid).catch(() => null),
+        safely("本体", api.ontology(wid), null),
+        safely("运行时", api.runtime(wid), null),
+        safely("数据源", api.datasources(wid), []),
+        safely("投影", api.projections(wid), []),
+        safely("能力", api.capabilities(wid), []),
+        safely("应用", api.applications(wid), []),
+        safely("最近操作", api.audit(wid, 6), [] as AuditEvent[]),
+        safely("事件流", api.events(wid, 6), [] as DomainEvent[]),
+        safely("指标", api.metrics(wid), null),
+        safely("SLO", api.slo(wid), null),
+        safely("发布", api.releases(wid), null),
+        safely("对象目录", api.queryCatalog(wid), null),
       ]);
+    const todos = await safely("业务待办", api.todos(wid, "open"), [] as Todo[]);
     const runtimeObjects = rt ? (rt.objects || []) : [];
     const instances = metrics?.indicators.objects_total ?? null;
     return {
@@ -85,11 +98,13 @@ export function Workbench() {
       apps: apps.length,
       objects: runtimeObjects.length,
       instances,
-      audit, events, metrics, slo, releases,
+      audit, events, metrics, slo, releases, todos, partialErrors,
     };
   }, [wid]);
 
   const b = bundle.data;
+  const todos = b?.todos || [];
+  const todoFailed = !!b?.partialErrors?.some(message => message.startsWith("业务待办："));
   const goRefresh = async () => {
     setRefreshing(true);
     bundle.reload();
@@ -183,6 +198,16 @@ export function Workbench() {
       />
 
       {bundle.error && <ErrorNote text={bundle.error} onRetry={bundle.reload} />}
+      {!!b?.partialErrors?.length && (
+        <div className="banner warn" role="alert" data-workbench-partial-error>
+          <b>部分概览数据加载失败</b>
+          <div>其余概览仍按成功返回的数据展示；失败的部分不当作 0 或空。</div>
+          {b.partialErrors.map((message, index) => <div key={index}>{message}</div>)}
+          <div className="btn-row">
+            <Btn size="sm" variant="subtle" onClick={() => void goRefresh()} busy={refreshing}>重试概览</Btn>
+          </div>
+        </div>
+      )}
 
       {!wid ? (
         <>
@@ -285,6 +310,34 @@ export function Workbench() {
             )}
           </Card>
 
+          <Card title="业务待办" sub="来自应用目标评估；目标越界只保留一条未解决待办，处理后回到对应应用的目标页。"
+                aside={<Tag kind={todos.length ? "err" : "ok"}>{todos.length ? `${todos.length} 项待处理` : "无待办"}</Tag>}>
+            {bundle.loading && !b && <Skeleton rows={2} />}
+            {!bundle.loading && todoFailed && (
+              <p className="muted">业务待办读取失败，当前不能判断是否为空；请按上方提示重试。</p>
+            )}
+            {!bundle.loading && !todoFailed && !todos.length && (
+              <Empty title="没有未解决的业务待办" hint="目标评估出现越界时会自动生成，解决并重新评估后关闭。" />
+            )}
+            {!!todos.length && todos.map(todo => (
+              <div className="todo-item" key={todo.id} data-workbench-todo={todo.id}>
+                <span className="mono muted todo-index">!</span>
+                <div className="todo-main">
+                  <div className="todo-title">{todo.title}</div>
+                  <div className="todo-detail">
+                    指标 {todo.metric} · 当前 {todo.current} · 目标 {todo.target}
+                    {todo.deviation != null && ` · 偏差 ${todo.deviation}`}
+                  </div>
+                  {todo.detail && <div className="muted small">{todo.detail}</div>}
+                </div>
+                <Btn size="sm" variant="tint"
+                     onClick={() => go("application", { app: todo.application_id, tab: "objective" })}>
+                  去处理
+                </Btn>
+              </div>
+            ))}
+          </Card>
+
           <div className="bento gap-top">
             <div className="col-6">
               <Card title="下一步" sub="按依赖顺序给出，完成前一步之前，后一步通常没有意义。"
@@ -314,12 +367,26 @@ export function Workbench() {
                 {b && b.audit.length === 0 && <Empty title="暂无记录" hint="创建、发布、同步与调用都会留痕。" />}
                 {!!b?.audit.length && (
                   <div>
-                    {b.audit.map((e, i) => (
-                      <div className="audit-row" key={i}>
-                        <span className="audit-ts" title={e.ts}>{fmtRelative(e.ts)}</span>
-                        <span><Tag kind="plain">{e.action}</Tag> <span className="muted">{e.target}</span></span>
-                      </div>
-                    ))}
+                    {b.audit.map((e, i) => {
+                      const [targetType] = e.target.split("/");
+                      const objectRef = e.target.includes("/") && runtimeObjectTypes.includes(targetType)
+                        ? e.target : "";
+                      return <div key={i} className="audit-row-line">
+                        <button type="button" className="audit-row audit-row-button"
+                                data-workbench-audit={e.action}
+                                title="在操作记录中定位这条记录"
+                                onClick={() => go("settings", { tab: "audit", focus: auditFocusKey(e) })}>
+                          <span className="audit-ts" title={e.ts}>{fmtRelative(e.ts)}</span>
+                          <span><Tag kind="plain">{e.action}</Tag> <span className="muted">{e.target}</span></span>
+                        </button>
+                        {objectRef && (
+                          <Btn size="sm" variant="subtle" aria-label={`打开对象 ${objectRef}`}
+                               onClick={() => go("state", {type: targetType, ref: objectRef})}>
+                            对象详情
+                          </Btn>
+                        )}
+                      </div>;
+                    })}
                   </div>
                 )}
               </Card>
@@ -339,14 +406,16 @@ export function Workbench() {
                 {!!b?.events.length && (
                   <div>
                     {b.events.map(e => (
-                      <div className="audit-row" key={e.id}>
+                      <button type="button" className="audit-row audit-row-button" key={e.id}
+                              title="查看事件与投递"
+                              onClick={() => go("operations", { tab: "events" })}>
                         <span className="audit-ts">{fmtRelative(e.ts)}</span>
                         <span>
                           <span className="mono small">{e.type}</span>
                           <StatusBadge status={deliveryStatus(e)} />
                           {(e.attempts ?? 0) > 0 && <span className="muted small">尝试 {e.attempts} 次</span>}
                         </span>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 )}

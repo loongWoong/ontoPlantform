@@ -6,8 +6,10 @@ import {
 import {
   api, type ApiError, type Application, type LlmCheckResult, type SmartUiFocusOption,
   type SmartUiFocusRequest, type SmartUiMeta, type SmartUiRulePackSummary,
+  type SmartUiLocalEditPatch,
   type UiDraft, type UiGeneration,
   type UiGenerationCost, type UiGenerationDetail, type UiGenerationDiffChange,
+  type UiGenerationDiff,
   type UiGenerationFocus, type UiGenerationSummary, type UiGenerationUsage,
   type UiRuleTrace, type UiRuleClarify,
 } from "../api";
@@ -30,6 +32,7 @@ const MODE_LABEL: Record<string, string> = {
   rule: "规则生成 · 无模型调用",
   fallback: "确定性回退",
   deterministic: "确定性模式",
+  local: "局部配置 · 无模型调用",
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -202,6 +205,7 @@ const CHANGE_KIND_LABEL: Record<string, string> = {
   view: "视角",
   action: "动作",
   displayName: "标题",
+  option: "组件配置",
 };
 
 /** diff 的 before/after 可能是字符串、焦点对象或整段视图声明，统一转成一行文本。 */
@@ -457,6 +461,114 @@ interface StudioProps {  wid: string;
   onOpenHistory: () => void;
 }
 
+/** 单组件配置：只改所选视角的 title/options，其他视角与查询上下文不进入 patch。 */
+function ComponentEditor({wid, generation, onApplied}: {
+  wid: string; generation: UiGenerationDetail;
+  onApplied: (next: UiGenerationDetail) => void;
+}) {
+  const views = generation.blueprint?.views ?? [];
+  const [perspective, setPerspective] = useState(views[0]?.perspective || "");
+  const view = views.find(item => item.perspective === perspective) || views[0];
+  const [title, setTitle] = useState(view?.title || "");
+  const [optionsText, setOptionsText] = useState(
+    () => JSON.stringify(view?.options || {}, null, 2));
+  const [preview, setPreview] = useState<UiGenerationDiff | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [applying, setApplying] = useState(false);
+
+  if (!view) return null;
+  function choose(next: string) {
+    const target = views.find(item => item.perspective === next);
+    setPerspective(next);
+    setTitle(target?.title || "");
+    setOptionsText(JSON.stringify(target?.options || {}, null, 2));
+    setPreview(null);
+    setError("");
+  }
+  function patch(): SmartUiLocalEditPatch | null {
+    let parsed: unknown;
+    try { parsed = JSON.parse(optionsText || "{}"); }
+    catch { setError("组件选项必须是合法 JSON 对象"); return null; }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      setError("组件选项必须是 JSON 对象，例如 {\"limit\": 10}");
+      return null;
+    }
+    return {perspective: view.perspective, title, options: parsed as Record<string, unknown>};
+  }
+  async function runPreview() {
+    const body = patch();
+    if (!body) return;
+    setBusy(true); setError(""); setPreview(null);
+    try {
+      const result = await api.smartUiLocalEdit(wid, generation.id, body, true);
+      if ("dry_run" in result) setPreview(result.diff);
+    } catch (e) {
+      setError((e as Error).message || String(e));
+    } finally { setBusy(false); }
+  }
+  async function applyEdit() {
+    if (!preview?.changed) return;
+    const body = patch();
+    if (!body) return;
+    setApplying(true); setError("");
+    try {
+      const result = await api.smartUiLocalEdit(wid, generation.id, body, false);
+      if ("dry_run" in result) throw new Error("局部修改没有生成新版本");
+      onApplied(result);
+    } catch (e) {
+      setError((e as Error).message || String(e));
+    } finally { setApplying(false); }
+  }
+
+  return <Card title="单组件局部修改"
+      sub="只修改所选组件的标题或选项；其他视角、对象、焦点、动作与查询范围保持不变，不调用模型。"
+      aside={<Tag kind="plain">{views.length} 个组件</Tag>}>
+    <div className="studio-refine">
+      <Field label="选择组件">
+        <Select aria-label="选择组件" value={perspective} onChange={e => choose(e.target.value)}>
+          {views.map(item => <option key={item.perspective} value={item.perspective}>
+            {item.perspective}{item.title ? ` · ${item.title}` : ""}
+          </option>)}
+        </Select>
+      </Field>
+      <Field label="组件标题" hint="留空表示恢复该组件默认标题；最多 64 个字符。">
+        <TextInput aria-label="组件标题" maxLength={64} value={title}
+                   onChange={e => { setTitle(e.target.value); setPreview(null); }}/>
+      </Field>
+      <Field label="组件选项 JSON"
+             hint='只允许该视角的选项白名单，例如 {"limit":5,"columns":["plate"]}；清空后写 {}。'>
+        <Area aria-label="组件选项 JSON" rows={6} value={optionsText}
+              onChange={e => { setOptionsText(e.target.value); setPreview(null); }}/>
+      </Field>
+      {error && <p className="studio-note is-warn" role="alert">{error}</p>}
+      <div className="btn-row">
+        <Btn size="sm" variant="subtle" busy={busy} onClick={() => void runPreview()}>预览差异</Btn>
+        <Btn size="sm" busy={applying} disabled={!preview?.changed || busy}
+             onClick={() => void applyEdit()}>应用局部修改</Btn>
+        {preview && <Tag kind={preview.changed ? "warn" : "plain"}>
+          {preview.changed ? `${preview.changes.length} 处差异` : "没有差异"}
+        </Tag>}
+      </div>
+      {preview && <div className="flow-section" data-local-edit-preview>
+        <b>修改前 → 修改后</b>
+        {preview.changed ? <ul className="studio-diff">
+          {preview.changes.map((change, index) => {
+            const {text, tone} = diffChangeText(change);
+            return <li key={`${change.kind}:${change.key}:${index}`}
+                       className={`studio-diff-row is-${tone}`}>
+              <Tag kind="plain">{CHANGE_KIND_LABEL[change.kind] || change.kind}</Tag>
+              <span className="mono">{change.key}</span>
+              <span className="studio-diff-text">{text}</span>
+            </li>;
+          })}
+        </ul> : <p className="studio-note">所选组件没有结构变化。</p>}
+        <small className="muted">这里只是预览，尚未创建版本；确认后点击「应用局部修改」。</small>
+      </div>}
+    </div>
+  </Card>;
+}
+
 export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory }: StudioProps) {
   const { toast, go } = usePlatform();
   const [question, setQuestion] = useState(meta.defaultQuestion || EXAMPLES[0]);
@@ -465,7 +577,7 @@ export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory
   const [mode, setMode] = useState<"auto" | "rule" | "deterministic">("auto");
   const [rulePacks, setRulePacks] = useState<SmartUiRulePackSummary[]>([]);
   const [rulePackId, setRulePackId] = useState("");
-  const effectiveRulePack = rulePackId || meta.boundRulePackId || "";
+  const effectiveRulePack = rulePackId;
   const modelState = modelStatusLabel(meta.model);
   const willUseModel = meta.model?.will_use_model ?? false;
   const [generation, setGeneration] = useState<UiGenerationDetail | null>(null);
@@ -519,8 +631,8 @@ export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory
     api.smartUiRulePacks(wid)
       .then((list) => {
         if (cancelled) return;
-        setRulePacks(list.items);
-        setRulePackId((prev) => prev || list.boundRulePackId || "");
+        setRulePacks(list.items.filter(p => p.status !== "archived"));
+        setRulePackId("");
       })
       .catch(() => {
         if (!cancelled) setRulePacks([]);
@@ -528,7 +640,7 @@ export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory
     return () => {
       cancelled = true;
     };
-  }, [wid]);
+  }, [wid, meta]);
 
   // 打开已有生成（从 URL、最近列表或生成记录进入）时读取完整记录。
   useEffect(() => {
@@ -747,6 +859,22 @@ export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory
       setGeneration(created);
       setRefine("");
       onSelect(created.id);
+      void refreshSide();
+    } catch (error) {
+      setLoadError((error as ApiError).message || String(error));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const undoGeneration = async () => {
+    if (!generation?.parent_id || creating) return;
+    setCreating(true);
+    setLoadError(null);
+    try {
+      const restored = await api.smartUiUndo(wid, generation.id);
+      setGeneration(restored);
+      onSelect(restored.id);
       void refreshSide();
     } catch (error) {
       setLoadError((error as ApiError).message || String(error));
@@ -994,8 +1122,8 @@ export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory
                 value={effectiveRulePack}
                 onChange={(event) => setRulePackId(event.target.value)}
               >
-                <option value="">内置默认规则包</option>
-                {rulePacks.filter((item) => item.id !== "onto.rules.default").map((item) => (
+                <option value="">自动选择 · 行业包或工作空间默认</option>
+                {rulePacks.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name} · {item.version}（{item.status}，{item.ruleCount} 条）
                   </option>
@@ -1172,6 +1300,15 @@ export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory
           ) : null}
         </Card>
 
+        {ready && generation ? (
+          <ComponentEditor key={generation.id} wid={wid} generation={generation}
+            onApplied={(next) => {
+              setGeneration(next);
+              onSelect(next.id);
+              void refreshSide();
+            }}/>
+        ) : null}
+
         {generation && (generation.ruleTrace || generation.clarify?.length) ? (
           <RuleTracePanel
             trace={generation.ruleTrace}
@@ -1331,6 +1468,12 @@ export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory
               currentId={generation.id}
               onSelect={onSelect}
             />
+            {generation.parent_id ? (
+              <div className="btn-row">
+                <Btn size="sm" variant="subtle" busy={creating}
+                     onClick={() => void undoGeneration()}>撤销上一版修改</Btn>
+              </div>
+            ) : null}
             {generation.diff ? (
               generation.diff.changed ? (
                 <ul className="studio-diff">
@@ -1490,6 +1633,8 @@ const HISTORY_FILTERS: { key: HistoryFilter; label: string; hint: string }[] = [
 
 export function SmartUIGenerationHistory({ wid, onOpen }: HistoryProps) {
   const { go, toast, confirm } = usePlatform();
+  const [replay, setReplay] = useState<Awaited<ReturnType<typeof api.smartUiReplayGeneration>>>();
+  const [replaying, setReplaying] = useState("");
   const [items, setItems] = useState<UiGenerationSummary[]>([]);
   const [drafts, setDrafts] = useState<UiDraft[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1811,6 +1956,14 @@ export function SmartUIGenerationHistory({ wid, onOpen }: HistoryProps) {
                           >
                             打开
                           </button>
+                          {item.status === "succeeded" && <button className="studio-link" type="button"
+                            disabled={!!replaying} onClick={async event => {
+                              event.stopPropagation();
+                              setReplaying(item.id);
+                              try { setReplay(await api.smartUiReplayGeneration(wid,item.id)); }
+                              catch (e) { toast((e as Error).message,"err"); }
+                              finally { setReplaying(""); }
+                            }}>{replaying === item.id ? "回放中…" : "回放"}</button>}
                           <span
                             className="studio-row-action-hint"
                             title={itemRunning
@@ -1866,6 +2019,17 @@ export function SmartUIGenerationHistory({ wid, onOpen }: HistoryProps) {
         </div>
       </Card>
 
+      {replay && <Drawer title="历史蓝图回放" sub="按当前工作空间数据重编译，比较插件锁与程序版本。"
+        onClose={() => setReplay(undefined)}>
+        <p>{replay.generation.question}</p>
+        <p>原程序 <code>{replay.generation.program_hash}</code></p>
+        <p>当前程序 <code>{String(replay.compiled.programHash ?? "—")}</code></p>
+        <p>{replay.replay.ok ? "插件锁一致" : "插件锁存在变化"}</p>
+        <p>缺失 · {replay.replay.missing.join("、") || "无"}</p>
+        <p>变化 · {replay.replay.changed.join("、") || "无"}</p>
+        <p>新增 · {replay.replay.added.join("、") || "无"}</p>
+        <Area readOnly rows={12} aria-label="回放程序" value={String(replay.compiled.program ?? "")}/>
+      </Drawer>}
       <Card title="草稿与已发布" sub="Studio 的保存是草稿快照；发布后只给应用附加 ui_artifact，不改声明式视图。">
         {drafts.length ? (
           <div className="studio-draft-list">

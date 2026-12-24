@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Copy, Lightning, PencilSimple, Play, Trash } from "@phosphor-icons/react";
-import { api, ApiError, type Capability, type InvokeResult, type Obj } from "../api";
+import {
+  api, ApiError, type AuditEvent, type Capability, type CapabilityInput,
+  type InvokeResult, type ObjectEvidence, type Obj,
+} from "../api";
 import { useAction, usePlatform } from "../store";
 import {
   Area, Btn, Card, Collapsible, Drawer, Empty, ErrorNote, Field, JsonField, KIND_LABEL,
-  labelOf, LIFECYCLE_LABEL, Loading, PageHead, RowEditor, Select, TableWrap, Tag,
-  TextInput, useLoad, type Row,
+  labelOf, LIFECYCLE_LABEL, Loading, PageHead, Select, TableWrap, Tag,
+  TextInput, useLoad,
 } from "../ui";
 import { StatusBadge } from "../components/StatusBadge";
 import { ValueView } from "../components/ValueView";
@@ -14,6 +17,10 @@ import { contractExampleText, parseContract } from "../lib/contract";
 import { newIdempotencyKey } from "../lib/idempotency";
 import { formatLocal } from "../lib/time";
 import { valuePreview } from "../lib/value";
+import {
+  buildArgumentPayload, emptyInputDraft, INPUT_TYPE_LABEL, INPUT_TYPES,
+  inputToDraft, parseInputDrafts, type InputDraft,
+} from "../lib/capabilityInputs";
 
 const HINTS: Record<string, string> = {
   python: "写一段 Python，必须定义 def execute(ctx)。ctx 提供：object() 目标对象、args 参数、get(ref)、find(类型, **过滤)、related(ref, 关系, 方向)、set(引用, 属性, 值)、link/unlink。return 的内容就是执行结果。",
@@ -34,6 +41,80 @@ const TEMPLATES: Record<string, string> = {
 ]`,
   agent: "检查目标对象当前状态，发现问题给出处置建议。",
 };
+
+/** 参数契约：名称/类型之外，还能配置必填、枚举、范围与对象引用类型。 */
+function CapabilityInputEditor({ value, onChange, objectTypes }: {
+  value: InputDraft[]; onChange: (rows: InputDraft[]) => void; objectTypes: string[];
+}) {
+  const patch = (index: number, changes: Partial<InputDraft>) =>
+    onChange(value.map((row, i) => i === index ? { ...row, ...changes } : row));
+  const changeType = (index: number, type: string) => patch(index, {
+    type, enumText: "", minimum: "", maximum: "",
+    objectType: type === "object_ref" ? value[index].objectType : "",
+  });
+  return <div className="input-defs">
+    {value.map((row, index) => <div className="input-def" key={index}>
+      <div className="input-def-row">
+        <TextInput aria-label={`参数名 ${index + 1}`} value={row.name}
+                   placeholder="参数名，如 amount"
+                   onChange={e => patch(index, { name: e.target.value })} />
+        <Select aria-label={`参数类型 ${index + 1}`} value={row.type}
+                onChange={e => changeType(index, e.target.value)}>
+          {INPUT_TYPES.map(type => <option key={type} value={type}>
+            {INPUT_TYPE_LABEL[type]}（{type}）
+          </option>)}
+        </Select>
+        <label className="flow-label">
+          <input type="checkbox" aria-label={`参数 ${index + 1} 必填`}
+                 checked={row.required}
+                 onChange={e => patch(index, { required: e.target.checked })} />
+          必填
+        </label>
+        <Btn size="sm" variant="subtle" type="button"
+             aria-label={`删除参数 ${index + 1}`}
+             onClick={() => onChange(value.filter((_, i) => i !== index))}>
+          移除
+        </Btn>
+      </div>
+      <TextInput aria-label={`参数说明 ${index + 1}`} value={row.description}
+                 placeholder="业务说明（可选）"
+                 onChange={e => patch(index, { description: e.target.value })} />
+      <div className="input-def-constraints">
+        {row.type === "object_ref" && <Field label="引用对象类型"
+          hint="留空表示必须引用当前作用对象类型">
+          <Select aria-label={`参数 ${index + 1} 引用对象类型`}
+                  value={row.objectType}
+                  onChange={e => patch(index, { objectType: e.target.value })}>
+            <option value="">跟随当前作用对象</option>
+            {objectTypes.map(type => <option key={type} value={type}>{type}</option>)}
+          </Select>
+        </Field>}
+        {row.type !== "boolean" && <Field label="枚举值（可选）"
+          hint='JSON 数组，例如 ["free","congested"]；留空不限制'>
+          <TextInput aria-label={`参数 ${index + 1} 枚举值`} value={row.enumText}
+                     placeholder='["free","congested"]'
+                     onChange={e => patch(index, { enumText: e.target.value })} />
+        </Field>}
+        {(row.type === "number" || row.type === "integer" || row.type === "date")
+          && <Field label="最小值（可选）">
+            <TextInput aria-label={`参数 ${index + 1} 最小值`} value={row.minimum}
+                       type={row.type === "date" ? "date" : "number"}
+                       step={row.type === "integer" ? 1 : undefined}
+                       onChange={e => patch(index, { minimum: e.target.value })} />
+          </Field>}
+        {(row.type === "number" || row.type === "integer" || row.type === "date")
+          && <Field label="最大值（可选）">
+            <TextInput aria-label={`参数 ${index + 1} 最大值`} value={row.maximum}
+                       type={row.type === "date" ? "date" : "number"}
+                       step={row.type === "integer" ? 1 : undefined}
+                       onChange={e => patch(index, { maximum: e.target.value })} />
+          </Field>}
+      </div>
+    </div>)}
+    <Btn size="sm" variant="subtle" type="button"
+         onClick={() => onChange([...value, emptyInputDraft()])}>添加参数</Btn>
+  </div>;
+}
 
 export function CapabilityView() {
   const { wid, toast, confirm, go, params, refreshRuntime } = usePlatform();
@@ -118,6 +199,7 @@ export function CapabilityView() {
                         <td className="nowrap"><Tag kind="plain">{labelOf(KIND_LABEL, String(c.implementation?.kind || ""))}</Tag></td>
                         <td className="nowrap">
                           <Tag kind={c.lifecycle === "published" ? "ok" : "warn"}>{LIFECYCLE_LABEL[c.lifecycle]}</Tag>
+                          {c.risk === "high" && <Tag kind="warn">高风险</Tag>}
                         </td>
                         <td className="nowrap">
                           <div className="pill-row">
@@ -227,8 +309,10 @@ function EditCapability({ cap, onClose, onSaved }: {
   const [key, setKey] = useState(cap.key);
   const [target, setTarget] = useState(cap.target_type);
   const [desc, setDesc] = useState(cap.description || "");
-  const [inputs, setInputs] = useState<Row[]>(
-    (cap.inputs || []).map(i => ({ a: i.name, b: i.type || "string" })));
+  const [inputs, setInputs] = useState<InputDraft[]>(() =>
+    (cap.inputs || []).map(inputToDraft));
+  const [risk, setRisk] = useState<"normal" | "high">(
+    cap.risk === "high" ? "high" : "normal");
   const [kind, setKind] = useState(implKind);
   // 三种实现方式各留一份编辑文本：切换实现方式再切回来，刚才写的还在。
   const [texts, setTexts] = useState<Record<string, string>>(() => ({
@@ -250,6 +334,8 @@ function EditCapability({ cap, onClose, onSaved }: {
     setError(null);
     if (!name.trim() || !nextKey || !target) { setError("业务名称、标识、作用对象都要填"); return; }
     if (!/^[A-Za-z0-9_]+$/.test(nextKey)) { setError("标识只能是字母、数字、下划线"); return; }
+    const parsedInputs = parseInputDrafts(inputs);
+    if (parsedInputs.error) { setError(parsedInputs.error); return; }
     let implementation: Record<string, unknown>;
     if (kind === "workflow") {
       let steps: unknown;
@@ -272,9 +358,10 @@ function EditCapability({ cap, onClose, onSaved }: {
         name: name.trim(),
         target_type: target,
         description: desc.trim(),
-        inputs: inputs.filter(r => r.a.trim()).map(r => ({ name: r.a.trim(), type: r.b || "string" })),
+        inputs: parsedInputs.inputs || [],
         implementation,
         contract: parsed.value || {},
+        risk,
       });
       toast(`能力「${name.trim()}」已更新；它还是草稿，发布后才会生效`, "ok");
       onSaved();
@@ -283,7 +370,7 @@ function EditCapability({ cap, onClose, onSaved }: {
       setError((e as ApiError).message);
       throw e;
     }
-  }, [wid, cap.id, nextKey, name, target, desc, inputs, kind, impl, contract]);
+  }, [wid, cap.id, nextKey, name, target, desc, inputs, risk, kind, impl, contract]);
 
   return (
     <Drawer title={`编辑能力 · ${cap.name}`} sub="只改草稿定义：保存后仍是草稿，发布才会进入运行时。"
@@ -314,9 +401,14 @@ function EditCapability({ cap, onClose, onSaved }: {
       <Field label="一句话说明">
         <TextInput value={desc} placeholder="给车辆账户充值" onChange={e => setDesc(e.target.value)} disabled={running} />
       </Field>
-      <Field label="参数" top hint="一行一个：参数名 + 类型。执行时会按这里生成输入框。">
-        <RowEditor rows={inputs} onChange={setInputs} phA="参数名，如 amount" phB="类型"
-                   bKind="select" bOptions={["string", "number", "integer", "boolean"]} />
+      <Field label="参数" top hint="执行时会按这里生成输入表单；必填项未填写时不能提交。">
+        <CapabilityInputEditor value={inputs} onChange={setInputs} objectTypes={objectTypes}/>
+      </Field>
+      <Field label="风险级别" hint="高风险动作需要在确认执行对象、参数和影响后，再确认一次。">
+        <Select aria-label="风险级别" value={risk} onChange={e => setRisk(e.target.value as "normal" | "high")}>
+          <option value="normal">普通</option>
+          <option value="high">高风险（二次确认）</option>
+        </Select>
       </Field>
       <Field label="怎么实现">
         <Select value={kind} onChange={e => setKind(e.target.value)} disabled={running}>
@@ -400,13 +492,18 @@ function CreateCapability({ onDone }: { onDone: () => void }) {
   const [kind, setKind] = useState("python");
   const [impl, setImpl] = useState("");
   const [contract, setContract] = useState("");
-  const [inputs, setInputs] = useState<Row[]>([{ a: "amount", b: "number" }]);
+  const [inputs, setInputs] = useState<InputDraft[]>(() => [
+    { ...emptyInputDraft("number"), name: "amount" },
+  ]);
+  const [risk, setRisk] = useState<"normal" | "high">("normal");
   const [open, setOpen] = useState(params.create === "1");
 
   const { run, running } = useAction(async () => {
     if (!wid) return;
     if (!key.trim() || !name.trim() || !target) { toast("标识、名称、作用对象都要填", "err"); return; }
     if (!impl.trim()) { toast("请填写实现内容", "err"); return; }
+    const parsedInputs = parseInputDrafts(inputs);
+    if (parsedInputs.error) { toast(parsedInputs.error, "err"); return; }
     let implementation: Record<string, unknown> = { kind };
     if (kind === "workflow") {
       try { implementation = { kind, steps: JSON.parse(impl) }; }
@@ -424,16 +521,19 @@ function CreateCapability({ onDone }: { onDone: () => void }) {
     }
     await api.createCapability(wid, {
       key: key.trim(), name: name.trim(), target_type: target, description: desc.trim(),
-      inputs: inputs.filter(r => r.a.trim()).map(r => ({ name: r.a.trim(), type: r.b || "string" })),
+      inputs: parsedInputs.inputs || [],
       implementation,
+      risk,
       ...(contractValue ? { contract: contractValue } : {}),
     });
     toast(`能力「${name.trim()}」已创建草稿，发布后可执行`, "ok");
     setKey(""); setName(""); setDesc(""); setImpl(""); setContract("");
+    setInputs([{ ...emptyInputDraft("number"), name: "amount" }]);
+    setRisk("normal");
     void refreshRuntime();
     setOpen(false);
     onDone();
-  }, [wid, key, name, target, desc, kind, impl, contract, inputs, refreshRuntime]);
+  }, [wid, key, name, target, desc, kind, impl, contract, inputs, risk, refreshRuntime]);
 
   return (
     <Card title="新建能力" sub="发布后才会进入运行时。" tight
@@ -459,9 +559,15 @@ function CreateCapability({ onDone }: { onDone: () => void }) {
               </Select>
             </Field>
             <Field label="一句话说明"><TextInput value={desc} placeholder="给车辆账户充值" onChange={e => setDesc(e.target.value)} /></Field>
-            <Field label="参数" top hint="一行一个：参数名 + 类型。执行时会按这里自动生成输入框。">
-              <RowEditor rows={inputs} onChange={setInputs} phA="参数名，如 amount" phB="类型"
-                         bKind="select" bOptions={["string", "number", "integer", "boolean"]} />
+            <Field label="参数" top hint="执行时会按这里生成输入表单；必填项未填写时不能提交。">
+              <CapabilityInputEditor value={inputs} onChange={setInputs} objectTypes={objectTypes}/>
+            </Field>
+            <Field label="风险级别" hint="高风险动作需要在确认执行对象、参数和影响后，再确认一次。">
+              <Select aria-label="风险级别" value={risk}
+                      onChange={e => setRisk(e.target.value as "normal" | "high")}>
+                <option value="normal">普通</option>
+                <option value="high">高风险（二次确认）</option>
+              </Select>
             </Field>
             <Field label="怎么实现">
               <Select value={kind} onChange={e => { setKind(e.target.value); setImpl(TEMPLATES[e.target.value] || ""); }}>
@@ -486,15 +592,93 @@ function CreateCapability({ onDone }: { onDone: () => void }) {
   );
 }
 
+/** 对象引用参数：给出现有对象候选，也允许手工填写 Type/id 以支持尚未加载的引用。 */
+function ObjectReferenceField({ input, fallbackType, value, onChange }: {
+  input: CapabilityInput; fallbackType: string; value: string;
+  onChange: (value: string) => void;
+}) {
+  const { wid } = usePlatform();
+  const objectType = input.object_type || fallbackType;
+  const candidates = useLoad(
+    () => wid && objectType ? api.find(wid, objectType, {}) : Promise.resolve([] as Obj[]),
+    [wid, objectType]);
+  const listId = `cap-ref-${input.name}`;
+  return <>
+    <TextInput aria-label={`参数 ${input.name}`} list={listId} value={value}
+               placeholder={`${objectType}/对象标识`}
+               onChange={e => onChange(e.target.value)} />
+    <datalist id={listId}>
+      {(candidates.data || []).map(o => <option key={`${o.type}/${o.id}`} value={`${o.type}/${o.id}`}/>)}
+    </datalist>
+    <span className="field-hint">
+      {candidates.loading ? "正在读取候选对象…" :
+        candidates.error ? "候选读取失败，仍可手填对象引用" :
+          `候选 ${(candidates.data || []).length} 个 · ${objectType}`}
+    </span>
+  </>;
+}
+
+function actionImpactText(cap: Capability): string {
+  const contract = cap.contract || {};
+  const pre = Array.isArray(contract.preconditions) && contract.preconditions.length
+    ? JSON.stringify(contract.preconditions)
+    : "未声明（服务端仍会校验权限、目标和参数）";
+  const effects = Array.isArray(contract.effects) && contract.effects.length
+    ? contract.effects.join("、")
+    : "未声明预期影响范围";
+  return `前置条件：${pre}\n预期影响：${effects}`;
+}
+
+function buildActionConfirmation(cap: Capability, ref: string,
+                                 payload: Record<string, unknown>, second = false): string {
+  const lines = [
+    second ? `高风险动作二次确认 · ${cap.name}` : `确认执行「${cap.name}」`,
+    `风险级别：${cap.risk === "high" ? "高风险" : "普通"}`,
+    `执行对象：${ref}`,
+    `参数：${JSON.stringify(payload)}`,
+    actionImpactText(cap),
+    "执行后将重新读取对象并验证规则。",
+  ];
+  if (second) lines.push("这是第二次确认；选择取消不会发送执行请求。");
+  return lines.join("\n");
+}
+
+type RelatedGroup = { relation: string; direction: "in" | "out"; items: string[] };
+
+/** Re-read every relation bound to the target type, through the authorized gateway. */
+async function loadRelatedObjects(wid: string, ref: string): Promise<RelatedGroup[]> {
+  const ontology = await api.runtime(wid);
+  const objectType = ref.split("/")[0];
+  const edges = (ontology.relations || []).flatMap(relation => [
+    ...(relation.source === objectType
+      ? [{ relation: relation.name, direction: "out" as const }] : []),
+    ...(relation.target === objectType
+      ? [{ relation: relation.name, direction: "in" as const }] : []),
+  ]);
+  return Promise.all(edges.map(async edge => ({
+    ...edge,
+    items: await api.related(wid, ref, edge.relation, edge.direction),
+  })));
+}
+
 /** 执行抽屉：一次用户动作一个幂等键；未知结果只允许人工查证，不提供重试。 */
 function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
-  const { wid, toast, params } = usePlatform();
+  const { wid, toast, params, go, refreshRuntime } = usePlatform();
   const [type, setType] = useState(cap.target_type);
   const [ref, setRef] = useState(params.ref?.startsWith(cap.target_type+"/") ? params.ref : "");
   const [args, setArgs] = useState<Record<string, string>>({});
   const [result, setResult] = useState<InvokeResult | null>(null);
   const [evidence, setEvidence] = useState("");
+  const before = useRef<ObjectEvidence | null>(null);
+  const relatedBefore = useRef<RelatedGroup[] | null>(null);
+  const [after, setAfter] = useState<ObjectEvidence | null>(null);
+  const [related, setRelated] = useState<RelatedGroup[] | null>(null);
+  const [verificationError, setVerificationError] = useState("");
   const [transportError, setTransportError] = useState<string | null>(null);
+  const [formError, setFormError] = useState("");
+  const [auditRows, setAuditRows] = useState<AuditEvent[]>([]);
+  const [auditError, setAuditError] = useState("");
+  const [auditLoading, setAuditLoading] = useState(false);
   const keyRef = useRef(newIdempotencyKey());
 
   const candidates = useLoad(
@@ -507,25 +691,61 @@ function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
   }, [candidates.data]);
 
   // 参数一旦改动就是新的用户动作：清掉上次超时的提示，让下一次执行生成新键。
-  useEffect(() => { setTransportError(null); }, [ref, args]);
+  useEffect(() => { setTransportError(null); setFormError(""); }, [ref, args]);
+  useEffect(() => {
+    if (!wid || !result?.execution_id || !isSuccess(executionStatus(result))) {
+      setAuditRows([]);
+      setAuditError("");
+      setAuditLoading(false);
+      return;
+    }
+    let alive = true;
+    setAuditLoading(true);
+    setAuditError("");
+    api.audit(wid, 100).then(rows => {
+      if (!alive) return;
+      setAuditRows(rows.filter(entry =>
+        String(entry.detail?.execution_id ?? "") === result.execution_id));
+    }).catch(e => {
+      if (alive) setAuditError((e as Error).message || String(e));
+    }).finally(() => {
+      if (alive) setAuditLoading(false);
+    });
+    return () => { alive = false; };
+  }, [wid, result?.execution_id, result?.status]);
 
   const typed = useMemo(() => cap.inputs || [], [cap.inputs]);
   const { run, running } = useAction(async (reuseKey = false) => {
     if (!wid) return;
-    const payload: Record<string, unknown> = {};
-    for (const i of typed) {
-      const raw = args[i.name];
-      if (raw === undefined || raw === "") continue;
-      if (i.type==="integer" && !Number.isSafeInteger(Number(raw))) throw new Error(i.name+" 必须为安全整数");
-      if ((i.type === "number" || i.type === "integer") && !Number.isFinite(Number(raw))) {
-        toast(`参数 ${i.name} 要填数字，现在填的是「${raw}」`, "err");
+    const prepared = buildArgumentPayload(typed, args);
+    if (prepared.error) { setFormError(prepared.error); return; }
+    const payload = prepared.payload;
+    setFormError("");
+    // 超时/断网后重试必须复用同一个键；新的用户动作才生成新键。
+    if (!reuseKey) {
+      if (!ref.startsWith(cap.target_type + "/") || !ref.split("/")[1]) {
+        setFormError("请选择当前类型的目标对象");
         return;
       }
-      payload[i.name] = i.type === "number" || i.type === "integer" ? Number(raw)
-        : i.type === "boolean" ? raw === "true" : raw;
+      const [snapshot, beforeRelated] = await Promise.all([
+        api.objectEvidence(wid, ref), loadRelatedObjects(wid, ref),
+      ]);
+      if (!snapshot) { setFormError("目标对象不存在或无权读取"); return; }
+      if (snapshot.object.read_only === true) {
+        setFormError("目标对象来自外部只读数据源，缺少合法写入能力，不能执行业务动作");
+        return;
+      }
+      if (!window.confirm(buildActionConfirmation(cap, ref, payload))) return;
+      if (cap.risk === "high"
+          && !window.confirm(buildActionConfirmation(cap, ref, payload, true))) return;
+      before.current = snapshot;
+      relatedBefore.current = beforeRelated;
+      keyRef.current = newIdempotencyKey();
+      setAfter(null);
+      setRelated(null);
+      setVerificationError("");
+      setResult(null);
     }
-    // 超时/断网后重试必须复用同一个键；新的用户动作才生成新键。
-    if (!reuseKey) keyRef.current = newIdempotencyKey();
     try {
       const r = await api.invoke(wid, {
         function: `${cap.target_type}.${cap.key}`,
@@ -541,6 +761,18 @@ function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
       else if (st === "contract_failed") toast("契约未通过：运行时返回了结果，但后置条件不成立，按失败处理", "err");
       else toast(`执行${st === "failed" ? "失败" : "未成功"}：${r.error || "没有返回错误详情"}`, "err");
       candidates.reload();
+      if (isSuccess(st)) {
+        // Readback errors must never retry an already successful mutation.
+        try {
+          const current = await api.objectEvidence(wid,ref);
+          if (!current) throw new Error("目标不存在或已失去读取权限");
+          setAfter(current);
+          setRelated(await loadRelatedObjects(wid, ref));
+          void refreshRuntime();
+        } catch (error) {
+          setVerificationError("动作已执行，复验未完成 · " + (error as Error).message);
+        }
+      }
     } catch (e) {
       if (e instanceof ApiError && e.status === 0) {
         setTransportError(e.message);
@@ -567,7 +799,7 @@ function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
       }
       throw e;
     }
-  }, [wid, cap, ref, args, typed]);
+  }, [wid, cap, ref, args, typed, toast, refreshRuntime]);
 
   const resolve = useAction(async (outcome: "applied" | "not_applied") => {
     if (!wid || !result?.execution_id) return;
@@ -598,7 +830,7 @@ function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
   return (
     <Drawer title={`执行 · ${cap.name}`} sub={`${cap.target_type}.${cap.key}`} onClose={onClose} wide
             footer={<>
-              <Btn busy={running} disabled={unknown}
+              <Btn busy={running} disabled={unknown || candidates.loading}
                    title={unknown ? "结果未知：先查证，随后才能作为一个新的动作执行" : undefined}
                    onClick={() => void run(!!transportError)}>
                 {transportError ? "用同一幂等键重试" : "执行"}
@@ -606,6 +838,7 @@ function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
               {unknown && <span className="muted small">未知结果期间不能重新执行</span>}
               <Btn variant="subtle" onClick={onClose}>关闭</Btn>
             </>}>
+      <fieldset style={{border:0,padding:0,minWidth:0}} disabled={running || unknown}>
       <Field label="目标对象" hint="从已同步进来的对象里选，也可以直接写引用。">
         <div className="field-inline">
           <Select className="w-md" value={type} onChange={e => { setType(e.target.value); setRef(""); }} aria-label="对象类型">
@@ -624,26 +857,63 @@ function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
       </Field>
 
       <div className="flow-section">
-        <strong>执行上下文</strong>
+        <div className="result-head">
+          <strong>执行上下文</strong>
+          {cap.risk === "high" && <Tag kind="warn">高风险 · 需二次确认</Tag>}
+        </div>
         <span className="mono">{cap.target_type}.{cap.key} → {ref || "未指定实例"}</span>
         {cap.description && <p>{cap.description}</p>}
         {cap.contract && Object.keys(cap.contract).length>0 && <Collapsible label="查看执行契约"><ValueView value={cap.contract}/></Collapsible>}
       </div>
       {typed.length === 0 && <p className="muted">这个能力不需要参数。</p>}
-      {typed.map(i => (
-        <Field key={i.name} label={i.name} hint={i.type === "number" ? "数值" : i.type === "boolean" ? "true / false" : "文本"}>
-          {i.type === "boolean" ? (
-            <Select value={args[i.name] ?? ""} onChange={e => setArgs(a => ({ ...a, [i.name]: e.target.value }))}>
-              <option value="">未指定</option><option value="true">是</option><option value="false">否</option>
+      {typed.map(i => {
+        const required = i.required !== false;
+        const enumOptions = Array.isArray(i.enum) ? i.enum : [];
+        const hint = [
+          INPUT_TYPE_LABEL[i.type] || i.type,
+          required ? "必填" : "可选",
+          i.description || "",
+          i.object_type ? `引用 ${i.object_type}` : "",
+          i.minimum != null || i.maximum != null
+            ? `范围 ${i.minimum ?? "不限"} ~ ${i.maximum ?? "不限"}` : "",
+          enumOptions.length ? `枚举 ${enumOptions.length} 项` : "",
+        ].filter(Boolean).join(" · ");
+        return <Field key={i.name} label={i.name + (required ? " *" : "（可选）")} hint={hint}>
+          {enumOptions.length ? (
+            <Select aria-label={`参数 ${i.name}`} value={args[i.name] ?? ""}
+                    onChange={e => setArgs(a => ({ ...a, [i.name]: e.target.value }))}>
+              <option value="">{required ? "请选择" : "未指定"}</option>
+              {enumOptions.map((option, index) => <option key={index} value={JSON.stringify(option)}>
+                {String(option)}
+              </option>)}
             </Select>
+          ) : i.type === "boolean" ? (
+            <Select aria-label={`参数 ${i.name}`} value={args[i.name] ?? ""}
+                    onChange={e => setArgs(a => ({ ...a, [i.name]: e.target.value }))}>
+              <option value="">{required ? "请选择" : "未指定"}</option>
+              <option value="true">是</option><option value="false">否</option>
+            </Select>
+          ) : i.type === "object_ref" ? (
+            <ObjectReferenceField input={i} fallbackType={cap.target_type}
+              value={args[i.name] ?? ""}
+              onChange={value => setArgs(a => ({ ...a, [i.name]: value }))}/>
           ) : (
-            <TextInput type={i.type === "number" || i.type === "integer" ? "number" : "text"}
+            <TextInput aria-label={`参数 ${i.name}`}
+                       type={i.type === "date" ? "date"
+                         : i.type === "number" || i.type === "integer" ? "number" : "text"}
+                       min={i.type === "number" || i.type === "integer" || i.type === "date"
+                         ? i.minimum ?? undefined : undefined}
+                       max={i.type === "number" || i.type === "integer" || i.type === "date"
+                         ? i.maximum ?? undefined : undefined}
+                       step={i.type === "integer" ? "1" : i.type === "number" ? "any" : undefined}
                        value={args[i.name] ?? ""} placeholder={`参数 ${i.name}`}
                        onChange={e => setArgs(a => ({ ...a, [i.name]: e.target.value }))} />
           )}
-        </Field>
-      ))}
+        </Field>;
+      })}
 
+      </fieldset>
+      {formError && <ErrorNote text={formError}/>}
       {transportError && (
         <div className="banner warn">
           <b>请求没有拿到响应：{transportError}</b>
@@ -697,6 +967,20 @@ function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
             </div>
           )}
 
+          {verificationError && <ErrorNote text={verificationError}/>}
+          {before.current && after && <>
+            <ActionComparison before={before.current} after={after}/>
+            {related !== null && <RelatedComparison before={relatedBefore.current || []}
+              after={related} onOpen={item => go("state", {ref: item})}/>}
+          </>}
+          {isSuccess(status) && after && <ExecutionAudit entries={auditRows}
+            loading={auditLoading} error={auditError}
+            onOpen={() => go("settings", {tab: "audit"})}/>}
+          {isSuccess(status) && after && <div className="btn-row">
+            <Btn size="sm" variant="subtle" onClick={() => go("state", {ref})}>
+              查看刷新后的对象详情
+            </Btn>
+          </div>}
           {result.verification && (
             <>
               <h3 className="h4">契约校验</h3>
@@ -741,4 +1025,91 @@ export function ChangeRow({ c }: { c: Record<string, unknown> }) {
     return <tr><td className="nowrap">新增对象</td><td className="wrap">{String(c.object)}</td>
       <td className="wrap"><ValueView value={c.properties} compact /></td></tr>;
   return <tr><td className="nowrap">{kind || "变更"}</td><td className="wrap" colSpan={2}><ValueView value={c} compact /></td></tr>;
+}
+
+function ActionComparison({before,after}: {before:ObjectEvidence; after:ObjectEvidence}) {
+  const a = before.object.properties;
+  const b = after.object.properties;
+  const changed = Array.from(new Set([...Object.keys(a), ...Object.keys(b)]))
+    .filter(key => JSON.stringify(a[key]) !== JSON.stringify(b[key]));
+  return <section className="flow-section">
+    <strong>对象复验 · {after.object.type}/{after.object.id}</strong>
+    {changed.length ? <TableWrap><table>
+      <thead><tr><th>属性</th><th>执行前</th><th>执行后</th></tr></thead>
+      <tbody>{changed.map(key => <tr key={key}>
+        <td>{key}</td><td><ValueView value={a[key]}/></td><td><ValueView value={b[key]}/></td>
+      </tr>)}</tbody>
+    </table></TableWrap> : <span>回读时未发现可见属性变化</span>}
+    <strong>业务规则复验</strong>
+    {!after.evaluations.length && <span>没有可复验的已发布规则</span>}
+    {after.evaluations.map(item => {
+      const old = before.evaluations.find(r => r.ruleId === item.ruleId && r.version === item.version);
+      return <div key={item.ruleId}>{item.condition} · {old?.status ?? "无同版本记录"} → {item.status}</div>;
+    })}
+    <small>对比执行前后两次授权读取，期间其他写入也可能影响结果。</small>
+  </section>;
+}
+
+function RelatedComparison({ before, after, onOpen }: {
+  before: RelatedGroup[]; after: RelatedGroup[]; onOpen: (ref: string) => void;
+}) {
+  const keyOf = (group: RelatedGroup) => group.relation + ":" + group.direction;
+  const oldByKey = new Map(before.map(group => [keyOf(group), group]));
+  const newByKey = new Map(after.map(group => [keyOf(group), group]));
+  const keys = Array.from(new Set([...oldByKey.keys(), ...newByKey.keys()]));
+  return <section className="flow-section" data-related-refresh>
+    <strong>关联对象刷新</strong>
+    {!keys.length && <span>当前对象类型没有定义关系</span>}
+    {keys.map(key => {
+      const oldGroup = oldByKey.get(key);
+      const nextGroup = newByKey.get(key);
+      const relation = (nextGroup || oldGroup)!.relation;
+      const direction = (nextGroup || oldGroup)!.direction;
+      const oldItems = oldGroup?.items || [];
+      const nextItems = nextGroup?.items || [];
+      const added = nextItems.filter(item => !oldItems.includes(item));
+      const removed = oldItems.filter(item => !nextItems.includes(item));
+      return <div key={key} data-related-key={key}>
+        <div className="flow-heading">
+          <b>{relation} {direction === "out" ? "→" : "←"}</b>
+          <Tag kind={added.length || removed.length ? "ok" : "plain"}>
+            {oldItems.length} → {nextItems.length} 条
+          </Tag>
+        </div>
+        {!!added.length && <div className="muted small">新增：{added.join("、")}</div>}
+        {!!removed.length && <div className="muted small">移除：{removed.join("、")}</div>}
+        {!!nextItems.length && <div className="chips">
+          {nextItems.map(item => <button key={item} type="button" className="chip on"
+            onClick={() => onOpen(item)}>{item}</button>)}
+        </div>}
+        {!nextItems.length && <p className="muted">执行后没有关联对象</p>}
+      </div>;
+    })}
+    <small>执行前后重新读取授权关系；点击引用可打开刷新后的对象详情。</small>
+  </section>;
+}
+
+function ExecutionAudit({ entries, loading, error, onOpen }: {
+  entries: AuditEvent[]; loading: boolean; error: string; onOpen: () => void;
+}) {
+  return <section className="flow-section" data-execution-audit>
+    <div className="flow-heading">
+      <strong>审计记录</strong>
+      <Btn size="sm" variant="subtle" onClick={onOpen}>查看全部操作记录</Btn>
+    </div>
+    {loading && <span className="muted">正在读取本次执行的审计记录…</span>}
+    {!!error && <ErrorNote text={"审计记录读取失败：" + error}/>}
+    {!loading && !error && !entries.length && <span className="muted">
+      最近 100 条审计中没有找到本次执行编号；高频操作可能已把它挤出，请到操作记录里按执行编号核对。
+    </span>}
+    {entries.map((entry, index) => <div key={`${entry.ts}-${entry.action}-${index}`}
+      data-audit-action={entry.action}
+      data-audit-execution={String(entry.detail?.execution_id ?? "")}>
+      <div className="audit-row">
+        <span className="audit-ts">{formatLocal(entry.ts)}</span>
+        <span><Tag kind="plain">{entry.action}</Tag> <b>{entry.actor}</b> · {entry.target}</span>
+      </div>
+      <ValueView value={entry.detail || {}} compact/>
+    </div>)}
+  </section>;
 }

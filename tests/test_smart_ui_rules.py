@@ -173,3 +173,40 @@ def test_rule_pack_http_contract(http_server):
     assert row["rule_pack_id"] == pack["id"]
     assert row["ruleTrace"]["pack"]["id"] == pack["id"]
 
+
+
+@pytest.mark.parametrize("when,effect", [
+    ({"bad.condition": "x"}, {"goalViews": ["identity"]}),
+    ({"all": [False]}, {"goalViews": ["identity"]}),
+    ({}, {"addView": {"weight": 2}}),
+    ({}, {"setViewOptions": {"perspective": "statistics", "options": "oops"}}),
+    ({}, {"boostView": {"perspective": "rule", "weight": "NaN"}}),
+])
+def test_invalid_nested_rule_is_rejected_before_publish(platform, workspace_id, when, effect, monkeypatch):
+    from onto_platform.application.smartui import bridge
+
+    monkeypatch.setattr(bridge, "_ENGINE_MODULES", None)
+    monkeypatch.setattr(bridge, "_engine_candidates", lambda: [])
+    result = validate_rule_pack(platform, workspace_id, "admin", {
+        "id": "bad", "rules": [{"id": "broken", "when": when, "then": effect}]})
+    assert not result["ok"] and result["issues"]
+
+
+def test_rule_pack_editor_and_viewer_boundaries(platform, workspace_id):
+    from onto_platform.errors import AccessDeniedError
+
+    wid = workspace_id
+    for role in ("editor", "viewer"):
+        platform.workspaces.add_member(wid, role, role, "admin")
+    with pytest.raises(AccessDeniedError):
+        create_rule_pack(platform, wid, "viewer", {"baseId": DEFAULT_RULE_PACK_ID})
+    draft = create_rule_pack(platform, wid, "editor", {"baseId": DEFAULT_RULE_PACK_ID})
+    assert dry_run_rule_pack(platform, wid, "editor", draft["id"], {"roles": ["editor"]})["ok"]
+    with pytest.raises(AccessDeniedError):
+        publish_rule_pack(platform, wid, "editor", draft["id"])
+    publish_rule_pack(platform, wid, "admin", draft["id"])
+    bind_rule_pack(platform, wid, "editor", draft["id"])
+    with pytest.raises(AccessDeniedError):
+        archive_rule_pack(platform, wid, "editor", draft["id"])
+    with pytest.raises(AccessDeniedError):
+        rollback_rule_pack(platform, wid, "viewer", draft["id"])

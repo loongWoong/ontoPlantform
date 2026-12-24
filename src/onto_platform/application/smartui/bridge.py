@@ -31,9 +31,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
-from ...errors import AccessDeniedError, ValidationError
+from ...errors import AccessDeniedError, RuntimeUnavailableError, ValidationError
 from .packs import workspace_pack_id
+from .evidence import constraint_evidence
 from .views import table as table_view
+from .engine.question import annotate_time, interpret_question
+from .catalog import MAX_VIEWS
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ...bootstrap import Platform
@@ -141,8 +144,8 @@ def _find(platform: "Platform", workspace_id: str, object_type: str,
     gateway = platform.ctx.gateway_for(workspace_id)
     try:
         rows = _rows(gateway.find_objects(object_type))
-    except Exception:
-        return []
+    except Exception as exc:
+        raise RuntimeUnavailableError(f"读取 {object_type} 实例失败，请检查运行时后重试") from exc
     if not actor:
         return []
     security = getattr(platform.ctx, "security", None)
@@ -154,8 +157,11 @@ def _find(platform: "Platform", workspace_id: str, object_type: str,
         # apply the same row scope and field masks as every other read.
         return filter_objects(workspace_id, actor, rows,
                               resource_type=object_type)
-    except Exception:
+    except AccessDeniedError:
+        # A workspace may contain types the actor cannot read.
         return []
+    except Exception as exc:
+        raise RuntimeUnavailableError("无法确认对象读取权限，请重试") from exc
 
 
 def _related(platform: "Platform", workspace_id: str, ref: str,
@@ -165,8 +171,8 @@ def _related(platform: "Platform", workspace_id: str, ref: str,
     gateway = platform.ctx.gateway_for(workspace_id)
     try:
         return list(gateway.related(ref, relation, direction=direction) or [])
-    except Exception:
-        return []
+    except Exception as exc:
+        raise RuntimeUnavailableError("关联对象读取失败，请重试") from exc
 
 
 def _props(obj: dict) -> dict[str, Any]:
@@ -662,7 +668,8 @@ def _focus_score(spec: dict, records: list[dict], relations: list[dict]) -> floa
 
 def _select_focus(platform: "Platform", workspace_id: str, ontology: dict,
                   focus: dict[str, Any] | None = None,
-                  actor: str | None = None) -> dict[str, Any]:
+                  actor: str | None = None,
+                  external: dict | None = None) -> dict[str, Any]:
     """Choose a focus object for *any* published ontology.
 
     Selection is deterministic: a fact/record-like object with real instances
@@ -671,6 +678,14 @@ def _select_focus(platform: "Platform", workspace_id: str, ontology: dict,
     """
     specs = _object_specs(ontology)
     relations = _relation_specs(ontology)
+    # A named query is a bounded, already authorized page. Never enrich it
+    # with gateway data or infer links from coincidentally matching values.
+    if external is not None:
+        roots = external["objects"]
+        root_type = roots[0]["type"]
+        specs = [obj for obj in specs if obj["name"] == root_type]
+        relations = [rel for rel in relations if any(
+            rel["name"] == edge["relation"] for edge in external["expand"])]
     requested_focus = focus
     records_by_type: dict[str, list[dict]] = {}
     counts: dict[str, int] = {}
@@ -679,7 +694,7 @@ def _select_focus(platform: "Platform", workspace_id: str, ontology: dict,
         name = str(spec.get("name") or "")
         if not name:
             continue
-        records = _find(platform, workspace_id, name, actor)
+        records = roots if external is not None else _find(platform, workspace_id, name, actor)
         records_by_type[name] = records
         counts[name] = len(records)
         if records:
@@ -710,8 +725,9 @@ def _select_focus(platform: "Platform", workspace_id: str, ontology: dict,
     # An explicit user/blueprint focus must actually scope the bundle.  Before
     # this, ``context.focus`` only reached the audit intent and the rendered
     # view stayed on the platform's default focus (U7).
-    if isinstance(requested_focus, dict) and requested_focus.get("key") \
-            and requested_focus.get("value"):
+    if isinstance(requested_focus, dict) and \
+            (requested_focus.get("object") or
+             (requested_focus.get("key") and requested_focus.get("value"))):
         target_name = str(requested_focus.get("object") or focus_name)
         target_records = records_by_type.get(target_name) or []
         target_spec = next(
@@ -721,18 +737,37 @@ def _select_focus(platform: "Platform", workspace_id: str, ontology: dict,
         target_key = str(requested_focus.get("key") or "")
         target_value = str(requested_focus.get("value"))
         if target_spec is not None and target_records:
-            matched = [
-                record for record in target_records
-                if str(_record_value(record, target_key)) == target_value
-            ]
+            matched = target_records
+            if target_key and requested_focus.get("value") is not None:
+                matched = [
+                    record for record in target_records
+                    if str(_record_value(record, target_key)) == target_value
+                ]
+            elif target_records:
+                matched = [target_records[0]]
             if matched:
                 focus = target_spec
                 focus_name = target_name
                 records = target_records
                 keys = _semantic_keys(target_spec, target_records)
                 focus_record = matched[0]
-                focus_value = target_value
-                value_groups = matched
+                focus_value = (target_value if target_key and
+                               requested_focus.get("value") is not None
+                               else _record_group_value(focus_record, keys))
+                value_groups = [record for record in records
+                                if _record_group_value(record, keys) == focus_value]
+
+    if external is not None:
+        specs = _object_specs(ontology)
+        children = {}
+        for edge in external["expand"]:
+            for link in edge["objects"]:
+                child = link["object"]
+                if child["type"] != focus_name:
+                    children.setdefault(child["type"], {})[_obj_id(child)] = child
+        for name, indexed in children.items():
+            records_by_type[name] = list(indexed.values())
+            counts[name] = len(indexed)
 
     def related_with(predicate) -> dict | None:
         for spec in specs:
@@ -752,6 +787,7 @@ def _select_focus(platform: "Platform", workspace_id: str, ontology: dict,
         None,
     )
     return {
+        "external": external,
         "focus": focus,
         "focusName": focus_name,
         "focusLabel": _type_label(focus_name),
@@ -826,6 +862,16 @@ def _related_objects(platform: "Platform", workspace_id: str,
             "relation": relation or "related",
             "direction": direction,
         })
+
+    if context.get("external") is not None:
+        for edge in context["external"]["expand"]:
+            if len(edge["path"]) > 1:
+                continue
+            for link in edge["objects"]:
+                if link["from"] == f"{focus_name}/{focus_id}":
+                    record = link["object"]
+                    add(record["type"], record, edge["relation"], edge.get("direction", "out"))
+        return candidates
 
     for relation in context.get("relations") or []:
         name = str(relation.get("name") or "")
@@ -1027,7 +1073,7 @@ def build_engine_ontology(platform: "Platform", workspace_id: str, actor: str,
             connected.add(type_name)
 
     actions = []
-    executable = _executable_capabilities(platform, workspace_id, actor)
+    executable = [] if context.get("external") else _executable_capabilities(platform, workspace_id, actor)
     spec_names = {str(spec.get("name")) for spec in specs}
     records_by_type = context.get("recordsByType") or {}
     related_types = {str(item.get("type")) for item in related_context}
@@ -1079,6 +1125,7 @@ def build_engine_ontology(platform: "Platform", workspace_id: str, actor: str,
     )[:3]
     if not related_fields:
         related_fields = tuple(name for name, _prop in keys["properties"])[:1]
+    source_label = "外部只读查询" if context.get("external") else "平台实时投影"
     rule = models.Rule(
         name=f"{focus_name}.state_anomaly",
         display_name=f"{focus_label}状态解释",
@@ -1087,7 +1134,7 @@ def build_engine_ontology(platform: "Platform", workspace_id: str, actor: str,
         business_cause=f"{focus_label}的实时状态或关键指标偏离预期",
         business_effect="需要运营人员结合平台当前数据确认原因与处置方式",
         causal_chain=(
-            f"{focus_label}实例由平台投影写入运行时状态",
+            f"{focus_label}实例来自{source_label}",
             "智能视图读取同一工作空间的本体、实例与关联对象",
             "状态、规则与统计按本体能力展开解释",
         ),
@@ -1410,13 +1457,14 @@ def _table_request(blueprint: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def _relative_cutoff(target: str) -> datetime | None:
-    match = re.fullmatch(r"^-(\d+)\s*([dhwm])$", str(target or "").strip(),
+    match = re.fullmatch(r"^-(\d+)\s*([sdhwm])$", str(target or "").strip(),
                          re.IGNORECASE)
     if not match:
         return None
     amount = int(match.group(1))
     unit = match.group(2).lower()
-    seconds = {"h": 3600, "d": 86400, "w": 7 * 86400, "m": 30 * 86400}[unit]
+    seconds = {"s": 1, "h": 3600, "d": 86400,
+               "w": 7 * 86400, "m": 30 * 86400}[unit]
     return datetime.now(timezone.utc) - timedelta(seconds=amount * seconds)
 
 
@@ -1434,6 +1482,8 @@ def _as_datetime(value: Any) -> datetime | None:
 
 
 def _table_match(value: Any, op: str, target: Any) -> bool:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return False
     text = "" if value is None else str(value)
     if op in {"gt", "gte", "lt", "lte"}:
         cutoff = _relative_cutoff(str(target)) if isinstance(target, str) else None
@@ -1662,7 +1712,8 @@ def build_bundle(platform: "Platform", workspace_id: str, actor: str,
             facts.append({"label": _prop_label(prop_name), "value": _fact_text(prop_name, value)})
             seen_fact_keys.add(prop_name)
 
-    tags = ["平台实时投影", f"对象类型：{focus_label}"]
+    source_label = "外部只读查询" if context.get("external") else "平台实时投影"
+    tags = [source_label, f"对象类型：{focus_label}"]
     if len(group) > 1:
         tags.append(f"同组记录：{len(group)}")
     if status_label:
@@ -1859,7 +1910,7 @@ def build_bundle(platform: "Platform", workspace_id: str, actor: str,
         "series": series,
         "seriesLabel": series_label,
         "note": (
-            f"数据来自平台工作空间 {context['ontology'].get('name') or workspace_id} 的实时投影；"
+            f"数据来自平台工作空间 {context['ontology'].get('name') or workspace_id} 的{source_label}；"
             f"焦点 {focus_label} {label}，同组 {len(group)} 条记录，"
             f"关联 {len(related)} 个对象。"
         ),
@@ -1868,25 +1919,20 @@ def build_bundle(platform: "Platform", workspace_id: str, actor: str,
     if table_options is not None:
         statistics["table"] = table_view.table_payload(context, table_options)
 
+    executable = [] if context.get("external") else _executable_capabilities(
+        platform, workspace_id, actor)
     # -- state --------------------------------------------------------------
     bad_status = _status_is_bad(status_value)
-    metric_high = False
-    if numeric_key and numeric_values:
-        all_numeric = [
-            _as_float(_record_value(record, numeric_key), default=float("nan"))
-            for record in context["records"]
-        ]
-        all_numeric = [value for value in all_numeric if value == value]
-        baseline = sum(all_numeric) / len(all_numeric) if all_numeric else 0.0
-        declared = False
-        if numeric_key:
-            raw_rules = (context.get("ontology") or {}).get("rules") or []
-            declared = numeric_key in json.dumps(raw_rules, ensure_ascii=False)
-        # Without a declared rule for this metric, a numeric deviation is not
-        # evidence of an anomaly; arbitrary ontologies must not be painted red.
-        metric_high = bool(declared and baseline and numeric_values[0] > baseline * 1.2)
-    state_name = "需要关注" if (bad_status or metric_high) else "运行正常"
-    state_tone = "danger" if risk == "HIGH" else ("warning" if (risk == "MEDIUM" or metric_high) else "ok")
+    evidence = constraint_evidence(platform, workspace_id, actor, focus_record)
+    hits = [entry for entry in evidence if entry["hit"]]
+    critical = any(entry["severity"] == "error" for entry in hits)
+    state_name = "需要关注" if bad_status or hits else (
+        "运行正常" if status_key else "无状态信息")
+    state_tone = "danger" if risk == "HIGH" or critical else (
+        "warning" if risk == "MEDIUM" or hits else "ok")
+    if hits:
+        identity.update(riskLevel="HIGH" if critical else "MEDIUM",
+                        riskLabel="规则命中")
     status_owner = status_item["type"] if status_item else focus_name
     status_condition = (
         f"{_type_label(status_owner)}.{_prop_label(status_key)} != 正常"
@@ -1903,40 +1949,26 @@ def build_bundle(platform: "Platform", workspace_id: str, actor: str,
         ),
         "confidence": 0.9,
         "rules": [
-            {"priority": 1, "condition": status_condition,
+            {"priority": 1, "kind": "status", "condition": "状态提示 · " + status_condition,
              "value": status_label or "未声明", "hit": bad_status},
-            {"priority": 2, "condition": f"{numeric_label} > 基线 20%",
-             "value": f"{numeric_value:.2f}" if numeric_value is not None else "无指标",
-             "hit": metric_high},
-            {"priority": 3, "condition": "同组记录 >= 2",
-             "value": f"{len(group)} 条", "hit": len(group) >= 2},
+            *evidence,
         ],
         "recommendations": [
-            str(cap.get("key")) for cap in _executable_capabilities(
-                platform, workspace_id, actor) if cap.get("key")
+            str(cap.get("key")) for cap in executable if cap.get("key")
         ],
     }
 
     # -- rule ---------------------------------------------------------------
     rule = {
         "title": f"{focus_label}状态解释",
-        "ruleName": f"{focus_name}.state_anomaly",
-        "summary": (
-            f"平台记录显示 {focus_label} {label}"
-            + (f" 当前{status_label}" if status_label else "")
-            + f"，同组 {len(group)} 条记录、关联 {len(related)} 个对象。"
-            "该解释完全由平台当前数据派生，而不是引擎示例数据。"
-        ),
-        "rootCause": (
-            f"{_prop_label(str(keys['statusKey'] or 'status'))} 为 {status_label or '未知'}"
-            + (f"，{numeric_label} 为 {numeric_value:.2f}" if numeric_value is not None else "")
-        ),
-        "causalChain": [
-            f"{focus_label}实例由平台投影写入运行时状态",
-            "智能视图读取同一工作空间的本体、实例与关联对象",
-            "L3 规划器按本体能力选择画像、关系、时间线、统计、状态与解释",
-            "L4 编译器生成确定性 OpenUI 程序并绑定平台数据",
-        ],
+        "ruleName": "、".join(item["name"] for item in evidence) or "状态提示",
+        "evaluations": evidence,
+        "summary": (f"{focus_label} {label} 有 {len(evidence)} 条已发布规则，"
+                    f"命中 {len(hits)} 条，未评估 "
+                    f"{sum(item['status'] not in ('命中', '未命中') for item in evidence)} 条。"
+                    if evidence else "该对象没有启用的已发布规则，仅展示状态提示。"),
+        "rootCause": "、".join(item["name"] for item in hits) or "没有已确认的规则命中",
+        "causalChain": [item["condition"] + " · " + item["value"] for item in evidence],
         "template": (
             f"{focus_label} {label} 的"
             + (f"{numeric_label}为 {numeric_value:.2f}，" if numeric_value is not None else "")
@@ -1949,7 +1981,7 @@ def build_bundle(platform: "Platform", workspace_id: str, actor: str,
 
     # -- actions ------------------------------------------------------------
     action_meta = {}
-    for cap in _executable_capabilities(platform, workspace_id, actor):
+    for cap in executable:
         key = cap.get("key")
         if not key:
             continue
@@ -2226,10 +2258,268 @@ def smart_ui_meta(platform: "Platform", workspace_id: str, actor: str) -> dict[s
     }
 
 
+_TARGET_SOURCE_LABELS = {
+    "instance": "匹配运行时实例",
+    "object": "匹配对象词项",
+    "metric": "由指标字段所属对象确定",
+    "relation_path": "按关系路径推断主对象",
+    "filter": "由过滤字段所属对象确定",
+    "default_focus": "问题未指定对象，沿用当前焦点",
+}
+
+
+def _question_resolution(interpretation: dict, plan: Any, compiled: Any,
+                         roles: list[str]) -> list[str]:
+    """Human-readable evidence for V02: why this target and these views."""
+    rows = []
+    target = interpretation.get("target") or {}
+    instance = target.get("instance") or {}
+    if target.get("object"):
+        source = _TARGET_SOURCE_LABELS.get(str(target.get("source")), str(target.get("source")))
+        if instance:
+            rows.append(
+                f"问题解析：实例 {instance.get('ref') or ''} "
+                f"({instance.get('key')}={instance.get('value')}) → {target['object']} · {source}")
+        else:
+            rows.append(f"问题解析：对象 {target['object']} · {source}")
+    time_range = interpretation.get("time")
+    if time_range:
+        if time_range.get("kind") == "rolling":
+            rows.append(
+                f"时间条件：{time_range.get('text')}，滚动 {time_range.get('seconds')} 秒")
+        else:
+            rows.append(f"时间条件：{time_range.get('text') or time_range}")
+        if time_range.get("unapplied"):
+            rows.append(f"时间条件未应用：{time_range['unapplied']}")
+        elif time_range.get("field"):
+            rows.append(f"时间字段：{time_range['field']}")
+    metric = interpretation.get("metric")
+    if metric:
+        label = metric.get("name") or metric.get("key") or metric.get("field")
+        rows.append(
+            f"指标：{metric.get('aggregation')}({metric.get('field')}) · {label}"
+            + (" · 业务指标定义" if metric.get("source") == "metric_definition" else " · 数值属性"))
+    for item in interpretation.get("filters") or []:
+        rows.append(f"过滤：{item.get('field')} {item.get('op')} {item.get('value')}")
+    for item in interpretation.get("relations") or []:
+        rows.append(
+            f"关系：{item.get('name')} ({item.get('source')} → {item.get('target')})")
+    comparison = interpretation.get("comparison")
+    if comparison:
+        if comparison.get("kind") == "group":
+            rows.append(f"比较：按 {comparison.get('dimension') or '分组'} 对比")
+        elif comparison.get("kind") == "records":
+            rows.append("比较对象：" + " / ".join(comparison.get("refs") or []))
+    query = interpretation.get("query")
+    if query:
+        if query.get("applied"):
+            options = query.get("options") or {}
+            filters = options.get("filters") or []
+            parts = ["statistics -> DataTable" if options.get("chartType") == "table"
+                     else "statistics"]
+            if filters:
+                parts.append("过滤 " + ", ".join(
+                    f"{item.get('field')} {item.get('op')} {item.get('value')}"
+                    for item in filters))
+            if options.get("groupBy"):
+                parts.append("分组 " + str(options["groupBy"]))
+            if options.get("metric"):
+                metric_option = options["metric"]
+                parts.append(
+                    f"指标 {metric_option.get('agg')}({metric_option.get('field')})")
+            if options.get("sort"):
+                parts.append(
+                    f"排序 {options['sort'].get('field')} "
+                    f"{options['sort'].get('direction')}")
+            if options.get("limit"):
+                parts.append(f"前 {options['limit']} 条")
+            rows.append("查询下推：" + " · ".join(parts))
+            for item in query.get("pruned") or []:
+                rows.append(f"选项裁剪：{item.get('key')} · {item.get('reason')}")
+        else:
+            rows.append("查询下推：未执行" + (
+                " · " + str(query.get("reason")) if query.get("reason") else ""))
+
+    trace = plan.rule_trace or {}
+    rows.append(f"业务目标：{trace.get('goal') or plan.intent.goal}")
+    matched_rules = trace.get("matched") or []
+    for rule in matched_rules[:3]:
+        reason = rule.get("reason") or "条件匹配"
+        rows.append(f"选中规则：{rule.get('ruleId')} · {reason}")
+    rows.append("最终视角：" + (", ".join(plan.final) or "无"))
+    pruned = trace.get("pruned") or []
+    if not pruned:
+        rows.append("裁剪：无")
+    for item in pruned:
+        rows.append(f"裁剪：{item.get('key')} · {item.get('reason')}")
+    skipped = trace.get("skipped") or []
+    if skipped:
+        rows.append(f"未命中规则：{len(skipped)} 条（条件未满足或已停用）")
+    permissions = getattr(compiled, "to_dict", lambda: {})().get("permissions", {})
+    allowed = permissions.get("allowed") or []
+    denied = [item.get("actionId") for item in permissions.get("decisions") or []
+              if not item.get("allowed")]
+    role_text = ", ".join(roles) or "—"
+    rows.append(
+        f"角色权限（{role_text}）：允许动作 {', '.join(allowed) or '无'}；"
+        f"裁剪动作 {', '.join(str(item) for item in denied) or '无'}")
+    return rows
+
+
+def _next_date(value: Any) -> str | None:
+    try:
+        return (datetime.fromisoformat(str(value)).date() + timedelta(days=1)).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def _time_query_filters(condition: dict | None) -> list[dict]:
+    if not isinstance(condition, dict) or not condition.get("field"):
+        return []
+    field = str(condition["field"])
+    kind = condition.get("kind")
+    if kind == "rolling":
+        seconds = int(condition.get("seconds") or 0)
+        return [{"field": field, "op": "gte", "value": f"-{seconds}s"}] if seconds else []
+    if kind == "range":
+        end = _next_date(condition.get("end"))
+        if condition.get("start") and end:
+            return [
+                {"field": field, "op": "gte", "value": str(condition["start"])},
+                {"field": field, "op": "lt", "value": end},
+            ]
+    if kind == "date":
+        end = _next_date(condition.get("date"))
+        if condition.get("date") and end:
+            return [
+                {"field": field, "op": "gte", "value": str(condition["date"])},
+                {"field": field, "op": "lt", "value": end},
+            ]
+    return []
+
+
+def _question_query_options(interpretation: dict) -> dict:
+    target = str((interpretation.get("target") or {}).get("object") or "")
+    filters = [
+        {"field": item["field"], "op": item["op"], "value": item["value"]}
+        for item in interpretation.get("filters") or []
+        if item.get("object") == target
+    ]
+    filters.extend(_time_query_filters(interpretation.get("time")))
+    options: dict[str, Any] = {}
+    if filters:
+        options["filters"] = filters
+    if interpretation.get("group_by"):
+        options["groupBy"] = str(interpretation["group_by"])
+    metric = interpretation.get("metric")
+    if isinstance(metric, dict) and metric.get("field") and metric.get("aggregation"):
+        options["metric"] = {
+            "field": str(metric["field"]),
+            "agg": str(metric["aggregation"]),
+        }
+    sort = interpretation.get("sort")
+    if isinstance(sort, dict) and sort.get("field"):
+        options["sort"] = {
+            "field": str(sort["field"]),
+            "direction": "asc" if sort.get("direction") == "asc" else "desc",
+        }
+    if interpretation.get("limit"):
+        options["limit"] = int(interpretation["limit"])
+    wants_table = (
+        interpretation.get("display") == "table"
+        or bool(filters)
+        or bool(interpretation.get("group_by"))
+        or bool(sort)
+        or bool(interpretation.get("limit"))
+    )
+    if not wants_table:
+        return {}
+    options["chartType"] = "table"
+    if options.get("groupBy") and options.get("metric") \
+            and not options.get("sort"):
+        options["sort"] = {"field": "value", "direction": "desc"}
+    return options
+
+
+def _question_clarification_response(interpretation: dict) -> dict:
+    messages = []
+    for item in interpretation["clarifications"]:
+        text = str(item.get("question") or "")
+        options = [
+            str(option.get("label") or option.get("id") or "")
+            for option in item.get("options") or []
+            if isinstance(option, dict)
+        ]
+        if options:
+            text += "（可选：" + " / ".join(option for option in options if option) + "）"
+        messages.append(text)
+    return {
+        "compiled": None,
+        "bundle": None,
+        "interpretation": interpretation,
+        "clarification": interpretation["clarifications"],
+        "error": "需要补充条件：" + "；".join(messages),
+    }
+
+
+def _apply_question_query(plan: Any, interpretation: dict, ontology: Any) -> None:
+    """Push question time/filter/group/metric/sort into the statistics table query."""
+    options = _question_query_options(interpretation)
+    if not options:
+        return
+    target_name = str((interpretation.get("target") or {}).get("object") or "")
+    target = ontology.object(target_name) if target_name else None
+    if target is None:
+        interpretation["query"] = {
+            "applied": False, "reason": "没有可查询的目标对象", "options": {}}
+        return
+    views = plan.blueprint.setdefault("views", [])
+    statistics = next((view for view in views
+                       if isinstance(view, dict) and view.get("perspective") == "statistics"), None)
+    available = {cap.perspective: cap for cap in plan.capabilities}
+    if statistics is None:
+        if "statistics" not in available:
+            interpretation["query"] = {
+                "applied": False, "reason": "当前对象不支持统计/表格视角", "options": {}}
+            return
+        if len(views) >= MAX_VIEWS:
+            interpretation["query"] = {
+                "applied": False, "reason": "视角预算已满，无法加入表格", "options": {}}
+            return
+        statistics = {"perspective": "statistics", "weight": 0}
+        views.append(statistics)
+        plan.final.append("statistics")
+        plan.requested.append("statistics")
+        trace = getattr(plan, "rule_trace", None)
+        if isinstance(trace, dict):
+            trace["final"] = list(plan.final)
+            trace["candidates"] = list(trace.get("candidates") or []) + [
+                {"perspective": "statistics", "weight": 0}]
+    existing = statistics.get("options") if isinstance(statistics.get("options"), dict) else {}
+    raw = {**existing, **options}
+    pruned: list[dict[str, Any]] = []
+    clean = table_view.adjudicate_options(raw, target, "statistics", pruned)
+    if not clean:
+        interpretation["query"] = {
+            "applied": False, "reason": "查询选项未通过本体校验",
+            "options": {}, "pruned": pruned}
+        return
+    statistics["options"] = clean
+    interpretation["query"] = {
+        "applied": True,
+        "view": "statistics",
+        "component": "DataTable" if clean.get("chartType") == "table"
+        else "StatisticChart",
+        "options": clean,
+        "pruned": pruned,
+    }
+
+
 def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
                      question: str, roles: list[str],
                      focus: dict[str, Any] | None = None,
-                     rule_pack: dict[str, Any] | None = None) -> dict[str, Any]:
+                     rule_pack: dict[str, Any] | None = None,
+                     external_query: dict | None = None) -> dict[str, Any]:
     modules = _engine()
     planner = modules["planner"]
     compiler = modules["compiler"]
@@ -2247,12 +2537,89 @@ def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
     # bundle cannot disagree if a concurrent writer changes the workspace
     # between the two builders.
     ontology_data = _ontology_of(platform, workspace_id, actor)
+    external = None
+    if external_query is not None:
+        if not isinstance(external_query, dict) or not all(
+            isinstance(external_query.get(key), str) and external_query[key].strip()
+            for key in ("app_id", "alias", "revision")
+        ):
+            raise ValidationError("请选择已绑定的外部查询和版本")
+        external = platform.applications.run_query(
+            workspace_id, external_query["app_id"], actor, external_query["alias"],
+            external_query.get("params", {}), cursor=external_query.get("cursor"),
+            expected_revision=external_query["revision"])
+        if not external["objects"]:
+            return {"compiled": None, "bundle": None, "query": external}
+        if focus:
+            raise ValidationError("外部读取请使用查询参数指定对象")
     context = _select_focus(platform, workspace_id, ontology_data, focus=focus,
-                            actor=actor)
+                            actor=actor, external=external)
     ontology, bridge = build_engine_ontology(
         platform, workspace_id, actor,
         ontology_data=ontology_data, context=context,
     )
+    metrics_for_question = []
+    if external is None and hasattr(platform, "business_metrics"):
+        metrics_for_question = platform.business_metrics.list(
+            workspace_id, actor)
+    interpretation = interpret_question(
+        question, ontology, context.get("recordsByType") or {},
+        vocabulary=ontology_data.get("vocabulary"),
+        business_metrics=metrics_for_question,
+    )
+    if interpretation["clarifications"]:
+        return _question_clarification_response(interpretation)
+    target = interpretation["target"]
+    if external is None:
+        if not target.get("object"):
+            target["object"] = context.get("focusName")
+            target["source"] = "default_focus"
+        annotate_time(
+            interpretation, ontology.object(str(target.get("object") or "")),
+            ontology, ontology_data.get("vocabulary"))
+        if interpretation["clarifications"]:
+            return _question_clarification_response(interpretation)
+        wanted = str(target.get("object") or "")
+        instance = target.get("instance") or {}
+        different_object = wanted != str(context.get("focusName") or "")
+        if wanted and (different_object or instance):
+            if not (context.get("recordsByType") or {}).get(wanted):
+                return {
+                    "compiled": None, "bundle": None,
+                    "interpretation": interpretation,
+                    "clarification": [{
+                        "kind": "instance",
+                        "question": f"对象类型 {wanted} 当前没有可用实例",
+                        "options": [],
+                    }],
+                    "error": f"对象类型 {wanted} 当前没有可用实例",
+                }
+            wanted_focus = {"object": wanted}
+            if instance:
+                wanted_focus.update(key=instance.get("key"),
+                                    value=instance.get("value"))
+            next_context = _select_focus(
+                platform, workspace_id, ontology_data, focus=wanted_focus,
+                actor=actor, external=external,
+            )
+            if (next_context.get("ready")
+                    and next_context.get("focusName") == wanted):
+                context = next_context
+                ontology, bridge = build_engine_ontology(
+                    platform, workspace_id, actor,
+                    ontology_data=ontology_data, context=context,
+                )
+            else:
+                return {
+                    "compiled": None, "bundle": None,
+                    "interpretation": interpretation,
+                    "clarification": [{
+                        "kind": "instance",
+                        "question": "无法把问题中的对象实例定位到当前运行时对象",
+                        "options": [],
+                    }],
+                    "error": "无法把问题中的对象实例定位到当前运行时对象",
+                }
     plan = planner.plan_application(
         ontology,
         question,
@@ -2268,6 +2635,8 @@ def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
             "L3 planning failed: "
             + "; ".join(d.get("message", "") for d in details[:3])
         )
+    if external is None:
+        _apply_question_query(plan, interpretation, ontology)
     compiled = compiler.compile_blueprint(
         plan.blueprint,
         ontology,
@@ -2281,9 +2650,14 @@ def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
             + "; ".join(d.message for d in compiled.errors[:3])
         )
 
+    components = dict(getattr(compiler, "COMPONENTS", {}))
+    components.update({item["perspective"]: item.get("component", "")
+                       for item in compiled.to_dict().get("viewMap", [])})
     capabilities = [
         {
             **cap.to_dict(),
+            "component": components.get(cap.perspective, ""),
+            "selected": cap.perspective in plan.final,
             "derivedFrom": {
                 "object": plan.intent.object,
                 "ontologyVersion": ontology.ontology_version,
@@ -2295,7 +2669,11 @@ def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
         "engineVersion": str(modules.get("version") or ENGINE_VERSION),
         "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "question": question,
-        "intent": plan.intent.to_dict(),
+        "intent": {
+            **plan.intent.to_dict(),
+            "resolution": _question_resolution(
+                interpretation, plan, compiled, list(roles)),
+        },
         "ontology": ontology.to_summary(),
         "capabilities": capabilities,
         "requestedPerspectives": list(plan.requested),
@@ -2305,6 +2683,8 @@ def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
         "ruleTrace": plan.rule_trace,
         "clarify": list(plan.clarify),
         "planningDiagnostics": [d.to_dict() for d in plan.diagnostics],
+        "questionInterpretation": interpretation,
+        "questionQuery": interpretation.get("query") or {},
         "programBytes": len(compiled.program.encode("utf-8")),
         "programLines": len(compiled.program.splitlines()),
         "toolClosure": {
@@ -2320,6 +2700,7 @@ def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
     payload.update({
         "artifacts": artifacts,
         "question": question,
+        "interpretation": interpretation,
         "ok": bool(compiled.program) and not compiled.errors,
     })
 
@@ -2329,6 +2710,9 @@ def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
     )
     # Add a short adapter trail so the console can prove where each payload
     # came from without exposing platform internals.
+    permitted = set(payload["permissions"]["allowed"])
+    bundle["state"]["recommendations"] = [
+        key for key in bundle["state"]["recommendations"] if key in permitted]
     payload["bridge"] = {
         **bridge,
         "workspaceId": workspace_id,
@@ -2338,7 +2722,13 @@ def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
                          if cap.get("key")],
         "dataSource": "ontoPlantform runtime gateway",
     }
-    return {"compiled": payload, "bundle": bundle}
+    if external is not None:
+        payload["bridge"].update(dataSource="external", capabilities=[],
+                                 revision=external["meta"]["revision"])
+        return {"compiled": payload, "bundle": bundle, "query": external,
+                "interpretation": interpretation}
+    return {"compiled": payload, "bundle": bundle,
+            "interpretation": interpretation}
 
 
 def smart_ui_snapshot(platform: "Platform", workspace_id: str,
@@ -2502,6 +2892,9 @@ def compile_smart_ui_blueprint(
         context=context,
         blueprint=blueprint,
     )
+    permitted = set(payload["permissions"]["allowed"])
+    bundle["state"]["recommendations"] = [
+        key for key in bundle["state"]["recommendations"] if key in permitted]
     payload["bridge"] = {
         **bridge,
         "workspaceId": workspace_id,

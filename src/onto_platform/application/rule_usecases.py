@@ -19,15 +19,22 @@ top-level property values to one object for rule-level what-if analysis.
 from __future__ import annotations
 
 import copy
+import time
 
 from ..domain.rule.engine import evaluate_aggregate_rule, evaluate_rules
+from ..domain.rule.graph import analyze_rule_graph, validate_rule_links
 from ..domain.rule.model import (
     RULE_LIFECYCLES,
     SEVERITIES,
     RuleSpec,
     validate_rule_definition,
 )
-from ..errors import ConcurrencyConflictError, NotFoundError, ValidationError
+from ..errors import (
+    ConcurrencyConflictError,
+    NotFoundError,
+    PlatformError,
+    ValidationError,
+)
 from .common import ApplicationContext, active_ontology_row
 from .rule_index import RuleFieldIndex
 
@@ -52,6 +59,10 @@ def _validate(ctx: ApplicationContext, workspace_id: str,
               rule: RuleSpec) -> None:
     row = _active_row(ctx, workspace_id)
     problems = validate_rule_definition(rule, _object_spec(row, rule.object_type))
+    if not problems:
+        existing = [RuleSpec.from_dict(row_)
+                    for row_ in ctx.repo.list("rule", workspace_id)]
+        problems = validate_rule_links(rule, existing)
     if problems:
         raise ValidationError("rule validation failed: " + "; ".join(problems))
 
@@ -135,6 +146,8 @@ class CreateRule:
         priority: int = 100,
         kind: str = "constraint",
         aggregate: dict | None = None,
+        depends_on: list[str] | None = None,
+        conflicts_with: list[str] | None = None,
     ) -> dict:
         self._ctx.require(actor, workspace_id, "editor")
         now = self._ctx.clock()
@@ -156,6 +169,8 @@ class CreateRule:
             created_at=now,
             updated_at=now,
             aggregate=copy.deepcopy(aggregate) if aggregate is not None else None,
+            depends_on=list(depends_on or []),
+            conflicts_with=list(conflicts_with or []),
         )
         _validate(self._ctx, workspace_id, rule)
         self._ctx.save("rule", rule.to_dict())
@@ -186,6 +201,8 @@ class UpdateRule:
         message: str | None = None,
         severity: str | None = None,
         priority: int | None = None,
+        depends_on: list[str] | None = None,
+        conflicts_with: list[str] | None = None,
         expected_version: int | None = None,
     ) -> dict:
         self._ctx.require(actor, workspace_id, "editor")
@@ -208,6 +225,8 @@ class UpdateRule:
             "message": message,
             "severity": severity,
             "priority": priority,
+            "depends_on": depends_on,
+            "conflicts_with": conflicts_with,
         }
         provided = [key for key, value in changes.items() if value is not None]
         if not provided:
@@ -353,6 +372,7 @@ class EvaluateRules:
         index: bool = False,
     ) -> dict:
         self._ctx.require(actor, workspace_id, "viewer")
+        started = time.monotonic()
         limit, offset = _page_params(limit, offset)
         if object_type is None and refs is None:
             raise ValidationError(
@@ -410,6 +430,7 @@ class EvaluateRules:
             and row_.get("enabled", True)
             and row_.get("object_type") in target_types
         ]
+        graph = analyze_rule_graph(rules)
         aggregate_rules = [rule for rule in rules
                            if rule.kind == "aggregate"]
 
@@ -491,6 +512,21 @@ class EvaluateRules:
                 by_severity[severity] += 1
         passed = not any(
             violation.get("severity") == "error" for violation in violations)
+        hits_by_object: dict[tuple[str, str], set[str]] = {}
+        for violation in violations:
+            key = (str(violation.get("object_type") or ""),
+                   str(violation.get("object_id") or ""))
+            hits_by_object.setdefault(key, set()).add(
+                str(violation.get("rule_id") or ""))
+        conflicts = []
+        for pair in graph["conflict_pairs"]:
+            hit_ids = set(pair["rule_ids"])
+            for (object_type_, object_id), firable in hits_by_object.items():
+                if hit_ids <= firable:
+                    conflicts.append({
+                        "object_type": object_type_, "object_id": object_id,
+                        "rule_ids": pair["rule_ids"], "names": pair["names"],
+                    })
 
         self._ctx.audit_event(
             actor, workspace_id, "rule.evaluate",
@@ -503,7 +539,8 @@ class EvaluateRules:
              "index": bool(index),
              "indexed_rules": (
                  index_stats["rules_indexed"] if index_stats else 0),
-             "offset": offset, "limit": limit, "has_more": has_more})
+             "offset": offset, "limit": limit, "has_more": has_more,
+             "duration_ms": round((time.monotonic() - started) * 1000, 2)})
         result = {
             "passed": passed,
             # ``object_count`` stays the total candidate count for backward
@@ -516,6 +553,8 @@ class EvaluateRules:
             "has_more": has_more,
             "next_offset": next_offset,
             "rule_count": len(rules),
+            "rule_order": graph["order"],
+            "conflicts": conflicts,
             "violations": violations,
             "missing": missing,
             "by_severity": by_severity,
@@ -630,6 +669,110 @@ class SimulateRuleChanges:
         }
 
 
+class AnalyzeRuleGraph:
+    """Read-only dependency/conflict graph over all rule rows in a workspace."""
+
+    def __init__(self, ctx: ApplicationContext) -> None:
+        self._ctx = ctx
+
+    def __call__(self, workspace_id: str, actor: str) -> dict:
+        self._ctx.require(actor, workspace_id, "viewer")
+        rules = [RuleSpec.from_dict(row)
+                 for row in self._ctx.repo.list("rule", workspace_id)]
+        result = analyze_rule_graph(rules)
+        result["generated_at"] = self._ctx.clock()
+        return result
+
+
+class RecommendRuleActions:
+    """Actions eligible to answer the *currently firing* rules of one object.
+
+    A capability is recommended only when its target type is this object's
+    type, its declared execution preconditions pass on the current object and
+    the current actor may invoke it (the editor role gate of InvokeCapability).
+    """
+
+    def __init__(self, ctx: ApplicationContext) -> None:
+        self._ctx = ctx
+
+    def __call__(self, workspace_id: str, actor: str, ref: str,
+                 evaluations: list[dict] | None = None) -> dict:
+        self._ctx.require(actor, workspace_id, "viewer")
+        gateway = self._ctx.gateway_for(workspace_id)
+        obj = gateway.get_object(ref)
+        if not isinstance(obj, dict):
+            raise NotFoundError(f"object not found: {ref!r}")
+        visible = self._ctx.security.filter_objects(
+            workspace_id, actor, [obj],
+            resource_type=str(obj.get("type") or "object"))
+        if not visible:
+            raise NotFoundError(f"object not found: {ref!r}")
+        from .smartui.evidence import constraint_evidence
+        from ..domain.capability.model import Capability
+        from .verifier import CapabilityVerifier
+
+        if evaluations is None:
+            evaluations = constraint_evidence(
+                _PlatformView(self._ctx), workspace_id, actor, visible[0])
+        triggered = sorted({item["ruleId"] for item in evaluations
+                            if item.get("hit")})
+        can_invoke = True
+        try:
+            self._ctx.require(actor, workspace_id, "editor")
+        except PlatformError:
+            can_invoke = False
+        capabilities = [
+            Capability.from_dict(row)
+            for row in self._ctx.repo.list("capability", workspace_id)
+            if row.get("lifecycle") == "published"
+            and row.get("target_type") == obj.get("type")
+        ]
+        verifier = CapabilityVerifier(self._ctx)
+        recommended, blocked = [], []
+        if triggered:
+            for capability in capabilities:
+                entry = {
+                    "capability_id": capability.id,
+                    "key": capability.key,
+                    "function": capability.function_name,
+                    "name": capability.name,
+                    "target_type": capability.target_type,
+                    "risk": capability.risk,
+                    "inputs": [item.to_dict() for item in capability.inputs],
+                }
+                if not can_invoke:
+                    blocked.append({**entry, "reason": "permission_required",
+                                    "detail": "capability.invoke requires the editor role"})
+                    continue
+                pre = verifier.check_preconditions(
+                    workspace_id, capability.function_name, ref, {})
+                if pre is not None and not pre.get("ok"):
+                    blocked.append({
+                        **entry, "reason": "precondition_not_met",
+                        "detail": pre,
+                    })
+                    continue
+                recommended.append({**entry,
+                                    "precondition_checked": pre is not None})
+        return {
+            "ref": ref,
+            "object_type": obj.get("type"),
+            "triggered_by": triggered,
+            "recommended_actions": recommended,
+            "blocked_actions": blocked,
+            "permission": {"can_invoke": can_invoke,
+                           "required_role": "editor"},
+        }
+
+
+class _PlatformView:
+    """Adapter for the evidence helper, which expects a Platform-like object."""
+
+    def __init__(self, ctx: ApplicationContext) -> None:
+        self.ctx = ctx
+        self.security = ctx.security
+
+
 class RuleUseCases:
     """Composition-root friendly facade (mirrors other ``*UseCases`` groups)."""
 
@@ -642,15 +785,19 @@ class RuleUseCases:
         self.list = ListRules(ctx)
         self.evaluate = EvaluateRules(ctx)
         self.simulate = SimulateRuleChanges(ctx)
+        self.analyze = AnalyzeRuleGraph(ctx)
+        self.recommend = RecommendRuleActions(ctx)
 
 
 __all__ = [
     "CreateRule",
     "DeleteRule",
     "DisableRule",
+    "AnalyzeRuleGraph",
     "EvaluateRules",
     "ListRules",
     "PublishRule",
+    "RecommendRuleActions",
     "RuleUseCases",
     "SimulateRuleChanges",
     "UpdateRule",

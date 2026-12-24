@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Sparkle } from "@phosphor-icons/react";
 import { api, type AskResult, type Obj } from "../api";
 import { toChoice, useAction, usePlatform } from "../store";
 import { LlmPicker } from "../LlmPicker";
 import {
-  Btn, Card, Empty, Field, Loading, PageHead, TableWrap, Tag, TextInput, Timeline,
+  Btn, Card, Empty, Field, Loading, PageHead, Select, TableWrap, Tag, TextInput, Timeline,
+  useLoad,
 } from "../ui";
 import { StatusBadge } from "../components/StatusBadge";
 import { ValueView } from "../components/ValueView";
@@ -139,21 +140,46 @@ function AnswerObjects({ objects }: { objects: Obj[] }) {
 }
 
 function GoalRunner() {
-  const { wid, llm, objectTypes, toast } = usePlatform();
+  const { wid, llm, objectTypes, toast, params } = usePlatform();
   const [goal, setGoal] = useState("");
   const [steps, setSteps] = useState("8");
+  const [contextRef, setContextRef] = useState(
+    typeof params.ref === "string" ? params.ref : "");
+  const [contextSet, setContextSet] = useState(
+    typeof params.set === "string" ? params.set : "");
   const [run, setRun] = useState<Awaited<ReturnType<typeof api.agent>> | null>(null);
+  useEffect(() => {
+    if (typeof params.ref === "string") setContextRef(params.ref);
+    if (typeof params.set === "string") setContextSet(params.set);
+  }, [params.ref, params.set]);
+  const apps = useLoad(
+    () => (wid ? api.applications(wid) : Promise.resolve([])), [wid]);
+  const savedSets = (apps.data ?? []).flatMap(app =>
+    Object.values(app.queries ?? {})
+      .filter(query => query.alias.startsWith("set_"))
+      .map(query => ({
+        value: `${app.id}|${query.alias}`,
+        label: `${app.name} / ${query.title || query.alias} · ${query.object_type}`,
+      })));
 
   const { run: fire, running } = useAction(async () => {
     if (!wid || !goal.trim()) return;
+    const refs = contextRef.split(/[,，\s]+/).map(value => value.trim())
+      .filter(Boolean);
+    const parts = contextSet.split("|");
+    const context = refs.length || parts.length === 2 ? {
+      refs,
+      sets: parts.length === 2
+        ? [{app_id: parts[0], alias: parts[1], params: {}}] : [],
+    } : undefined;
     const r = await api.agent(wid, goal.trim(), Number(steps) || 8,
-      llm.mode === "demo" ? toChoice(llm, objectTypes[0]) : null);
+      llm.mode === "demo" ? toChoice(llm, objectTypes[0]) : null, context);
     setRun(r);
     const st = executionStatus(r);
     if (st === "succeeded") toast("目标已完成，并通过完成校验", "ok");
     else if (st === "failed") toast("目标未完成：任务状态是 failed", "err");
     else toast(`目标结果未知或未完成（${st}）：不要按已完成对外承诺`, "warn");
-  }, [wid, goal, steps, llm, objectTypes]);
+  }, [wid, goal, steps, llm, objectTypes, contextRef, contextSet]);
 
   const status = run ? executionStatus(run) : null;
   return (
@@ -167,6 +193,18 @@ function GoalRunner() {
         </Field>
         <Field label="最多步数" hint="步数越多越聪明，也越慢。">
           <TextInput className="w-xs" type="number" min={1} max={24} value={steps} onChange={e => setSteps(e.target.value)} />
+        </Field>
+        <Field label="引用当前对象" hint="可选：Type/Id，多个用逗号分隔；平台会按当前身份读取并脱敏。">
+          <TextInput value={contextRef} placeholder="Vehicle/V002"
+                     onChange={e => setContextRef(e.target.value)} />
+        </Field>
+        <Field label="引用对象集合" hint="可选：已保存的对象集合，读取时按当前身份重新查询。">
+          <Select value={contextSet} onChange={e => setContextSet(e.target.value)}>
+            <option value="">不引用集合</option>
+            {savedSets.map(item => <option key={item.value} value={item.value}>
+              {item.label}
+            </option>)}
+          </Select>
         </Field>
         <LlmPicker />
         <div className="btn-row">
@@ -199,6 +237,29 @@ function GoalRunner() {
                 <h3 className="h4">完成校验</h3>
                 <ValueView value={run.verification} />
               </>
+            )}
+            {!!run.context && (run.context.refs.length > 0 || run.context.sets.length > 0) && (
+              <section className="flow-section" data-agent-context>
+                <h3 className="h4">本次引用</h3>
+                {run.context.refs.map(item => <div key={item.ref}>
+                  <Tag kind={item.status === "ok" ? "ok" : "warn"}>{item.status}</Tag>{" "}
+                  <span className="mono">{item.ref}</span>
+                </div>)}
+                {run.context.sets.map(item => <div key={item.app_id + item.alias}>
+                  <Tag kind={item.status === "ok" ? "ok" : "warn"}>{item.status}</Tag>{" "}
+                  <span className="mono">{item.app_id}/{item.alias}</span>
+                  {typeof item.returned === "number" && <span className="muted small"> · {item.returned} 条</span>}
+                  {item.error && <div className="muted small">{item.error}</div>}
+                </div>)}
+              </section>
+            )}
+            {!!run.tool_calls?.length && (
+              <div className="chips" data-agent-tool-calls>
+                {run.tool_calls.map(call => <Tag key={call.index}
+                  kind={call.ok ? "ok" : "err"}>
+                  {call.index + 1}. {call.tool} · {call.ok ? "成功" : "失败"}
+                </Tag>)}
+              </div>
             )}
             <Timeline steps={run.steps || []} />
           </>

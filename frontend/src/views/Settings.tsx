@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Plus } from "@phosphor-icons/react";
 import { api, type AuditEvent, type Member, type ResetWorkspaceResult, type Workspace } from "../api";
 import { useAction, usePlatform } from "../store";
@@ -7,6 +7,7 @@ import { Btn, Card, Empty, Loading, PageHead, Select, TableWrap, Tag,
   TextInput, useLoad } from "../ui";
 import { fmtTime } from "../metrics";
 import { ValueView } from "../components/ValueView";
+import { auditFocusKey } from "../lib/audit";
 
 const TABS = [
   { k: "llm", l: "模型服务" },
@@ -337,14 +338,20 @@ function Health() {
 }
 
 function Audit() {
-  const { wid, toast } = usePlatform();
+  const { wid, toast, params, go } = usePlatform();
   const [limit, setLimit] = useState("30");
   const [fetched, setFetched] = useState("30");
+  const focus = params.focus || "";
   const load = useLoad(
     () => (wid ? api.audit(wid, Number(fetched) || 30) : Promise.resolve([] as AuditEvent[])),
     [wid, fetched],
   );
   const events = load.data || [];
+  const focusMatched = !!focus && events.some(entry => auditFocusKey(entry) === focus);
+  useEffect(() => {
+    if (!focus || !load.data) return;
+    document.querySelector('[data-audit-focus="true"]')?.scrollIntoView({block: "center"});
+  }, [focus, load.data]);
   const exportJson = () => {
     if (!events.length) { toast("还没有可导出的记录", "warn"); return; }
     const blob = new Blob([JSON.stringify(events, null, 2)], { type: "application/json;charset=utf-8" });
@@ -367,13 +374,24 @@ function Audit() {
         <Btn type="button" size="sm" variant="subtle" onClick={exportJson} disabled={!events.length}>导出 JSON</Btn>
       </form>
       {!events.length && <Empty title="暂无操作记录" hint="做过定义、同步或执行之后，这里会有痕迹。" />}
+      {!!focus && !load.loading && (
+        <div className={"banner " + (focusMatched ? "info" : "warn")} data-audit-focus-note>
+          {focusMatched
+            ? "已从工作台定位到指定操作记录。"
+            : `当前读取的最近 ${events.length} 条操作记录中没有找到指定记录；它可能更早，请增大读取条数后重试。`}
+          <div className="btn-row">
+            <Btn size="sm" variant="subtle" onClick={() => go("settings", { tab: "audit" })}>清除定位</Btn>
+          </div>
+        </div>
+      )}
       {!!events.length && (
         <TableWrap>
           <table>
             <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th className="wrap">对象</th><th className="wrap">细节</th></tr></thead>
             <tbody>
               {events.map((e, i) => (
-                <tr key={i}>
+                <tr key={i} data-audit-focus={focus && auditFocusKey(e) === focus ? "true" : undefined}
+                    className={focus && auditFocusKey(e) === focus ? "row-focus" : undefined}>
                   <td className="nowrap mono">{fmtTime(e.ts)}</td>
                   <td className="nowrap">{e.actor}</td>
                   <td className="nowrap mono">{e.action}</td>

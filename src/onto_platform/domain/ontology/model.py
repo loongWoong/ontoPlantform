@@ -79,9 +79,11 @@ class PropertySpec:
     precision: int | None = None
     default: object = None
     temporal: str = ""
+    #: read-only, side-effect-free formula over sibling properties
+    derived: str = ""
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "name": self.name,
             "type": self.type,
             "description": self.description,
@@ -95,6 +97,9 @@ class PropertySpec:
             "default": self.default,
             "temporal": self.temporal,
         }
+        if self.derived:
+            data["derived"] = self.derived
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "PropertySpec":
@@ -115,6 +120,7 @@ class PropertySpec:
             ),
             default=data.get("default"),
             temporal=str(data.get("temporal") or ""),
+            derived=str(data.get("derived") or ""),
         )
 
 

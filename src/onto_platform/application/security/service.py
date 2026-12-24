@@ -1043,6 +1043,25 @@ class SecurityService:
                 specs.extend(obligation.value.get("fields") or [])
         return apply_field_masks(records, specs)
 
+    def _derived_properties(self, workspace_id: str,
+                            resource_type: str) -> dict[str, str]:
+        """Read-only formulas for a type from the active ontology row."""
+        rows = self._store().list("ontology", workspace_id)
+        if not rows:
+            return {}
+        item = max(rows, key=lambda row: (
+            row.get("lifecycle") != "deprecated",
+            int(row.get("version") or 0),
+            row.get("lifecycle") == "draft",
+        ))
+        from ...domain.ontology.model import Ontology
+
+        spec = Ontology.from_dict(item).objects.get(resource_type)
+        if spec is None:
+            return {}
+        return {name: prop.derived for name, prop in spec.properties.items()
+                if prop.derived}
+
     def filter_objects(self, workspace_id: str, actor: str,
                        objects: Iterable[Mapping[str, Any]], *,
                        action: str = "object.read",
@@ -1077,6 +1096,7 @@ class SecurityService:
         for obligation in decision.obligations:
             if obligation.kind == "field_mask":
                 masks.extend(obligation.value.get("fields") or [])
+        derived = self._derived_properties(workspace_id, resource_type)
         kept: list[dict] = []
         for obj in objects:
             props = dict(obj.get("properties") or {})
@@ -1084,13 +1104,29 @@ class SecurityService:
                     "workspace_id": workspace_id}
             if not scope.filter([flat]):
                 continue
-            masked = apply_field_masks([flat], masks)[0] if masks else flat
+            # Scope uses the envelope. Mask the properties themselves so a
+            # stripped field stays absent and a business "id" keeps its value.
             out = deepcopy(dict(obj))
-            out_props = dict(out.get("properties") or {})
-            for key in list(out_props):
-                if key in masked:
-                    out_props[key] = masked[key]
-            out["properties"] = out_props
+            if masks:
+                out["properties"] = apply_field_masks([out.get("properties") or {}], masks)[0]
+            if derived:
+                from ...domain.ontology.derived import (
+                    DerivedExpressionError, evaluate_derived)
+
+                props = dict(out.get("properties") or {})
+                masked = {str(mask.get("field")) for mask in masks}
+                for name, expression in derived.items():
+                    # A masked output is never recomputed from raw inputs.
+                    if name in masked:
+                        continue
+                    try:
+                        props[name] = evaluate_derived(
+                            expression, props)
+                    except DerivedExpressionError:
+                        # Missing/mistyped inputs make a derived value absent;
+                        # a derived field must never fail an object read.
+                        continue
+                out["properties"] = props
             kept.append(out)
         return kept
 

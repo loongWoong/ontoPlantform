@@ -266,13 +266,21 @@ def _posix_limits_available() -> bool:
     return True
 
 
-def _resource_limits(timeout_seconds: float, memory_limit_mb: int) -> dict:
-    return {
+def _resource_limits(timeout_seconds: float, memory_limit_mb: int,
+                     peak_rss_kb: int | None = None) -> dict:
+    limits = {
         "cpuSeconds": max(1, int(timeout_seconds) + 1),
         "addressSpaceMb": int(memory_limit_mb),
         "enforced": _posix_limits_available(),
         "platform": sys.platform,
+        # On macOS RLIMIT_AS may be rejected after interpreter startup (the
+        # existing virtual size already exceeds the cap).  The parent-side RSS
+        # watchdog is therefore the portable memory guard on POSIX.
+        "memoryWatchdog": os.name != "nt",
     }
+    if peak_rss_kb is not None:
+        limits["peakRssMb"] = round(peak_rss_kb / 1024, 1)
+    return limits
 
 
 def _posix_limiter(timeout_seconds: float, memory_limit_mb: int):
@@ -283,14 +291,21 @@ def _posix_limiter(timeout_seconds: float, memory_limit_mb: int):
     def _limit() -> None:  # pragma: no cover - runs in the forked child
         try:
             import resource
-
-            resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 1))
-            resource.setrlimit(resource.RLIMIT_AS, (address, address))
-            resource.setrlimit(resource.RLIMIT_FSIZE,
-                               (MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES))
-            resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
-        except Exception:
-            pass
+        except ImportError:
+            return
+        # Apply each limit independently.  On macOS RLIMIT_AS can fail (the
+        # interpreter already has a larger virtual size), but that must not
+        # prevent RLIMIT_FSIZE/RLIMIT_NOFILE from being installed.
+        for name, pair in (
+            ("RLIMIT_CPU", (cpu, cpu + 1)),
+            ("RLIMIT_AS", (address, address)),
+            ("RLIMIT_FSIZE", (MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES)),
+            ("RLIMIT_NOFILE", (64, 64)),
+        ):
+            try:
+                resource.setrlimit(getattr(resource, name), pair)
+            except Exception:
+                pass
 
     return _limit
 
@@ -318,6 +333,32 @@ def _kill_tree(process: "subprocess.Popen[bytes]") -> None:
         process.kill()
     except Exception:
         pass
+
+
+def _process_group_rss_kb(pgid: int) -> int | None:
+    """Total resident KiB of the child process group (POSIX ps fallback)."""
+    if os.name == "nt":
+        return None
+    try:
+        output = subprocess.run(
+            ["ps", "-axo", "pgid=,rss="], capture_output=True, text=True,
+            timeout=1).stdout
+    except Exception:
+        return None
+    total = 0
+    found = False
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        try:
+            pid_group, rss = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        if pid_group == pgid:
+            found = True
+            total += rss
+    return total if found else None
 
 
 def _read_capped(pipe, sink: list[bytes], cap: int) -> None:
@@ -376,13 +417,18 @@ def _extract_result(stdout: bytes) -> dict | None:
 def _failure(error: str, *, timeout_seconds: float, memory_limit_mb: int,
              duration_ms: int = 0, timed_out: bool = False,
              exit_code: int = -1, stdout: bytes = b"",
-             stderr: bytes = b"") -> SandboxResult:
+             stderr: bytes = b"", peak_rss_kb: int | None = None,
+             memory_exceeded: bool = False) -> SandboxResult:
+    limits = _resource_limits(timeout_seconds, memory_limit_mb,
+                              peak_rss_kb=peak_rss_kb)
+    if memory_exceeded:
+        limits["memoryExceeded"] = True
     return SandboxResult(
         ok=False, result=None, error=error, exit_code=exit_code,
         timed_out=timed_out, duration_ms=duration_ms,
         stdout_excerpt=_excerpt(stdout), stderr_excerpt=_excerpt(stderr),
         isolation=_isolation(),
-        resource_limits=_resource_limits(timeout_seconds, memory_limit_mb),
+        resource_limits=limits,
     )
 
 
@@ -483,15 +529,35 @@ def _run_child(request: bytes, workdir: str, timeout_seconds: float,
     writer.start()
 
     timed_out = False
-    try:
-        exit_code = process.wait(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_tree(process)
+    memory_exceeded = False
+    peak_rss_kb = 0
+    deadline = time.monotonic() + timeout_seconds
+    while True:
         try:
-            exit_code = process.wait(timeout=10)
-        except subprocess.TimeoutExpired:  # pragma: no cover - defensive
-            exit_code = -1
+            exit_code = process.wait(timeout=0.02)
+            break
+        except subprocess.TimeoutExpired:
+            now = time.monotonic()
+            if now >= deadline:
+                timed_out = True
+                _kill_tree(process)
+                try:
+                    exit_code = process.wait(timeout=10)
+                except subprocess.TimeoutExpired:  # pragma: no cover - defensive
+                    exit_code = -1
+                break
+            if os.name != "nt":
+                rss = _process_group_rss_kb(process.pid)
+                if rss is not None:
+                    peak_rss_kb = max(peak_rss_kb, rss)
+                    if rss > memory_limit_mb * 1024:
+                        memory_exceeded = True
+                        _kill_tree(process)
+                        try:
+                            exit_code = process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:  # pragma: no cover
+                            exit_code = -1
+                        break
     writer.join(10)
     reader_out.join(10)
     reader_err.join(10)
@@ -500,12 +566,22 @@ def _run_child(request: bytes, workdir: str, timeout_seconds: float,
     stderr = b"".join(stderr_chunks)
     duration_ms = int((time.monotonic() - started) * 1000)
 
+    if memory_exceeded:
+        return _failure(
+            (f"sandbox exceeded the {memory_limit_mb} MB memory limit "
+             f"(peak {peak_rss_kb / 1024:.1f} MB)"),
+            timeout_seconds=timeout_seconds,
+            memory_limit_mb=memory_limit_mb, duration_ms=duration_ms,
+            exit_code=exit_code, stdout=stdout, stderr=stderr,
+            peak_rss_kb=peak_rss_kb, memory_exceeded=True)
+
     if timed_out:
         return _failure(
             f"sandbox timed out after {timeout_seconds:g}s",
             timeout_seconds=timeout_seconds,
             memory_limit_mb=memory_limit_mb, duration_ms=duration_ms,
-            timed_out=True, exit_code=exit_code, stdout=stdout, stderr=stderr)
+            timed_out=True, exit_code=exit_code, stdout=stdout, stderr=stderr,
+            peak_rss_kb=peak_rss_kb or None)
 
     payload = _extract_result(stdout)
     if exit_code != 0:
@@ -516,25 +592,29 @@ def _run_child(request: bytes, workdir: str, timeout_seconds: float,
         return _failure(error, timeout_seconds=timeout_seconds,
                         memory_limit_mb=memory_limit_mb,
                         duration_ms=duration_ms, exit_code=exit_code,
-                        stdout=stdout, stderr=stderr)
+                        stdout=stdout, stderr=stderr,
+                        peak_rss_kb=peak_rss_kb or None)
     if payload is None:
         return _failure(
             "sandbox produced no result",
             timeout_seconds=timeout_seconds,
             memory_limit_mb=memory_limit_mb, duration_ms=duration_ms,
-            exit_code=exit_code, stdout=stdout, stderr=stderr)
+            exit_code=exit_code, stdout=stdout, stderr=stderr,
+            peak_rss_kb=peak_rss_kb or None)
     if payload.get("ok") is not True:
         return _failure(str(payload.get("error") or "plugin execution failed"),
                         timeout_seconds=timeout_seconds,
                         memory_limit_mb=memory_limit_mb,
                         duration_ms=duration_ms, exit_code=exit_code,
-                        stdout=stdout, stderr=stderr)
+                        stdout=stdout, stderr=stderr,
+                        peak_rss_kb=peak_rss_kb or None)
     return SandboxResult(
         ok=True, result=payload.get("result"), error="", exit_code=exit_code,
         timed_out=False, duration_ms=duration_ms,
         stdout_excerpt=_excerpt(stdout), stderr_excerpt=_excerpt(stderr),
         isolation=_isolation(),
-        resource_limits=_resource_limits(timeout_seconds, memory_limit_mb),
+        resource_limits=_resource_limits(timeout_seconds, memory_limit_mb,
+                                         peak_rss_kb=peak_rss_kb or None),
     )
 
 

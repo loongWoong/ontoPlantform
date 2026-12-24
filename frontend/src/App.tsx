@@ -15,6 +15,7 @@ import { DataView } from "./views/Data";
 import { CapabilityView } from "./views/Capability";
 import { ApplicationView } from "./views/Application";
 import { StateView } from "./views/StateBrowser";
+import { MetricsView } from "./views/MetricsView";
 import { SmartUIView } from "./views/SmartUI";
 import { AIView } from "./views/AIView";
 import { AssistantView } from "./views/Assistant";
@@ -30,6 +31,7 @@ const VIEWS: Record<string, () => ReactElement> = {
   capability: CapabilityView,
   application: ApplicationView,
   state: StateView,
+  metrics: MetricsView,
   smartui: SmartUIView,
   aiview: AIView,
   operations: () => <Suspense fallback={<Loading/>}><OperationsView/></Suspense>,

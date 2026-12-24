@@ -5,7 +5,7 @@ import {
   ArrowCounterClockwise, ArrowRight, CheckCircle, ListChecks, PencilSimple, SealCheck, Trash, WarningCircle,
 } from "@phosphor-icons/react";
 import {
-  api, type ObjectTypeSpec, type OntologyLint,
+  api, type ObjectTypeSpec, type OntologyImpact, type OntologyLint,
   type RelationSpec, type VocabTerm,
 } from "../api";
 import { useAction, usePlatform } from "../store";
@@ -16,7 +16,7 @@ import {
   MetaEditDrawer, RelationEditDrawer, TermEditDrawer,
 } from "./OntologyEdit";
 import {
-  Btn, Card, Collapsible, Empty, ErrorNote, Field, KIND_LABEL, LIFECYCLE_LABEL,
+  Btn, Card, Collapsible, Drawer, Empty, ErrorNote, Field, KIND_LABEL, LIFECYCLE_LABEL,
   Loading, PageHead, PropertyList, Select, TableWrap, Tag, TextInput, useLoad,
 } from "../ui";
 
@@ -32,8 +32,9 @@ export function OntologyView() {
   useEffect(()=>setSelected(params.type||""),[params.type]);
   const [problems,setProblems]=useState<string[]|null>(null);
   const [lint, setLint] = useState<OntologyLint | null>(null);
+  const [impact, setImpact] = useState<OntologyImpact | null>(null);
   const load = useLoad(() => (wid ? api.ontology(wid) : Promise.resolve(null)), [wid]);
-  const refreshModel=()=>{setProblems(null);setLint(null);load.reload();};
+  const refreshModel=()=>{setProblems(null);setLint(null);setImpact(null);load.reload();};
   const ont = load.data;
   const frozen = ont?.lifecycle === "published";
   /** 修订草稿（有 parent_version）才能丢弃；非修订草稿没有可恢复的上一版。 */
@@ -117,6 +118,12 @@ export function OntologyView() {
     else toast("还有 " + r.problems.length + " 个问题：" + r.problems.join("；"), "err");
   }, [wid]);
 
+  const { run: loadImpact, running: impacting } = useAction(async () => {
+    if (!wid) return;
+    const r = await api.ontologyImpact(wid);
+    setImpact(r);
+  }, [wid]);
+
   const { run: runLint, running: linting } = useAction(async () => {
     if (!wid) return;
     const r = await api.lintOntology(wid);
@@ -135,6 +142,29 @@ export function OntologyView() {
     setLint(null);
     refreshModel();
   }, [wid]);
+
+  const { run: openPublish, running: checkingPublish } = useAction(async () => {
+    if (!wid) return;
+    const check = await api.validateOntology(wid);
+    setProblems(check.problems);
+    if (!check.ok) {
+      toast("语义检查未通过，请修正后发布", "err");
+      return;
+    }
+    const preview = await api.ontologyImpact(wid);
+    if (!preview.can_publish) {
+      setImpact(preview);
+      toast(`发布前有 ${preview.problems.length + preview.validation_errors.length} 项阻塞；请先按迁移方案处理`, "warn");
+      return;
+    }
+    confirm({
+      title: "发布这个业务世界？",
+      danger: true,
+      confirmText: "确认发布",
+      body: <ImpactSummary impact={preview} compact/>,
+      run: async () => { await publish(); },
+    });
+  }, [wid, publish, confirm]);
 
   const { run: revise, running: revising } = useAction(async () => {
     if (!wid) return;
@@ -238,6 +268,9 @@ export function OntologyView() {
           {!frozen && <Btn variant="subtle" busy={validating} onClick={() => void validate()}>
             <ListChecks size={14} /> 语义检查
           </Btn>}
+          <Btn variant="subtle" busy={impacting} onClick={() => void loadImpact()}>
+            <WarningCircle size={14} /> 发布影响
+          </Btn>
           <Btn variant="subtle" busy={linting} onClick={() => void runLint()}>
             <WarningCircle size={14} /> 建模检查
           </Btn>
@@ -249,22 +282,7 @@ export function OntologyView() {
               run: async () => { await revise(); },
             })}>修订</Btn>
           ) : view !== "workflow" ? (
-            <Btn busy={publishing} onClick={() => confirm({
-              title: "发布这个业务世界？",
-              danger: true,
-              confirmText: "确认发布",
-              body: (
-                <>
-                  <p className="muted">发布后定义将锁定，运行时开始按这份结构接收对象与关系。</p>
-                  <dl className="kv">
-                    <dt>对象</dt><dd>{objectCount} 个</dd>
-                    <dt>关系</dt><dd>{relationCount} 条</dd>
-                    <dt>业务术语</dt><dd>{termCount} 个</dd>
-                  </dl>
-                </>
-              ),
-              run: async () => { await publish(); },
-            })}>
+            <Btn busy={checkingPublish || publishing} onClick={() => void openPublish()}>
               <SealCheck size={14} /> 发布
             </Btn>
           ) : null}
@@ -465,8 +483,75 @@ export function OntologyView() {
                         onClose={closeEditors}
                         onSaved={() => { closeEditors(); refreshModel(); }} />
       )}
+      {impact && (
+        <Drawer wide title="发布前变更影响与迁移方案"
+                sub={impact.baseline ? "首次发布" : `基于已发布 v${impact.base_version} 对比草稿 v${impact.draft_version}`}
+                onClose={() => setImpact(null)}
+                footer={<Btn variant="subtle" onClick={() => setImpact(null)}>关闭</Btn>}>
+          <ImpactSummary impact={impact}/>
+        </Drawer>
+      )}
     </>
   );
+}
+
+function ImpactSummary({impact, compact = false}: {impact: OntologyImpact; compact?: boolean}) {
+  const c = impact.changes;
+  const counts = c.counts;
+  const additions = [
+    ["对象", c.objects_added], ["属性", c.properties_added],
+    ["关系", c.relations_added],
+  ] as const;
+  return <div data-ontology-impact>
+    <div className={"banner " + (impact.compatible ? "info" : "warn")}>
+      <b>{impact.baseline ? "首次发布" : `v${impact.base_version} → v${impact.draft_version}`}</b>
+      <div>
+        {impact.baseline
+          ? "没有上一发布版本可比对；将建立首批对象、关系与运行时结构。"
+          : (impact.compatible
+            ? "结构与现有实例兼容，没有发现不兼容变更。"
+            : `有 ${impact.problems.length} 项不兼容变更，发布会被服务端拒绝；需要先执行迁移。`)}
+      </div>
+      {impact.validation_errors.length > 0 && <div>
+        另有 {impact.validation_errors.length} 项语义错误会阻止发布：
+        {impact.validation_errors.slice(0, 3).join("；")}
+      </div>}
+    </div>
+    <div className="chips">
+      <Tag kind="plain">对象 +{counts.objects_added ?? 0} / -{counts.objects_removed ?? 0}</Tag>
+      <Tag kind="plain">属性 +{counts.properties_added ?? 0} / 改 {counts.properties_changed ?? 0} / -{counts.properties_removed ?? 0}</Tag>
+      <Tag kind="plain">关系 +{counts.relations_added ?? 0} / 改 {counts.relations_changed ?? 0} / -{counts.relations_removed ?? 0}</Tag>
+      {!compact && <Tag kind="plain">运行时待校验 {impact.runtime_impact.violation_count}</Tag>}
+    </div>
+    {!compact && additions.some(([, items]) => items.length > 0) && <p className="small">
+      {additions.filter(([, items]) => items.length > 0)
+        .map(([label, items]) => <span key={label}><b>{label}新增：</b>{items.slice(0, 12).join("、")}{items.length > 12 ? "…" : ""}　</span>)}
+    </p>}
+    {!compact && c.properties_changed.length > 0 && <div className="small">
+      <b>属性变更：</b>
+      {c.properties_changed.map(item => <span key={item.path} className="mono" style={{marginRight: 10}}>
+        {item.path}（{item.fields.join("、")}）
+      </span>)}
+    </div>}
+    {impact.problems.length > 0 && <>
+      <h3>不兼容问题</h3>
+      <ul>{impact.problems.map((item, index) => <li key={index}>{item}</li>)}</ul>
+      <h3>迁移方案</h3>
+      <ol>{impact.migration_plan.map((item, index) => <li key={index}>
+        <div>{item.action}</div>
+        <div className="muted small">{item.problem}</div>
+      </li>)}</ol>
+    </>}
+    {impact.runtime_impact.violation_count > 0 && <>
+      <div className="banner warn">
+        现有运行时对象有 {impact.runtime_impact.violation_count} 条不满足新结构；
+        发布前需要回填/清理，或在确认影响后使用 allow_breaking。
+      </div>
+      <ul>{impact.runtime_impact.violations.map(item => <li key={item.ref}>
+        <span className="mono">{item.ref}</span>：{item.problems.join("；")}
+      </li>)}</ul>
+    </>}
+  </div>;
 }
 
 function CreateOntologyForm({ onDone }: { onDone: () => void }) {

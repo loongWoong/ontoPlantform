@@ -43,6 +43,12 @@ from .application.application_usecases import (
     UpdateQuery,
     UpdateView,
 )
+from .application.application_pages import (
+    ListApplicationVersions,
+    PreviewApplicationPage,
+    RollbackApplicationVersion,
+    SetApplicationPages,
+)
 from .application.capability_usecases import (
     CloneCapability,
     CreateCapability,
@@ -58,6 +64,7 @@ from .application.data_usecases import (
     CreateProjection,
     DeleteDataSource,
     DeleteProjection,
+    DiagnoseDataSource,
     GetProjectionRun,
     ListDataSources,
     ListProjections,
@@ -85,11 +92,15 @@ from .application.event_usecases import (
 from .application.events import Dispatcher, EventLog
 from .application.history import StateHistory
 from .application.intelligence_usecases import AskOntology, RunAgent
+from .application.lineage_usecases import LineageUseCases
 from .application.llm_config import LlmConfig
+from .application.metric_usecases import MetricUseCases
 from .application.metrics import WorkspaceMetrics
+from .application.diagnostics import WorkspaceDiagnostics
 from .application.objective_usecases import ObjectiveUseCases
 from .application.slo import ServiceLevels
 from .application.ontology_draft import DraftOntologyFromText
+from .application.ontology_impact import OntologyImpact
 from .application.ontology_usecases import (
     AddVocabularyTerm,
     CreateOntology,
@@ -134,6 +145,7 @@ from .application.smartui.eval_set import EvalSetUseCases
 from .application.smartui.host import PluginHost
 from .application.smartui.sandbox import SandboxUseCases
 from .application.state_usecases import StateUseCases
+from .application.unified_objects import UnifiedObjectQuery
 from .application.workflow_usecases import WorkflowUseCases
 from .application.verifier import (
     CapabilityVerifier,
@@ -198,6 +210,10 @@ class Platform:
     #: P1 rules: declared business constraints, validated against the active
     #: ontology revision and evaluated against workspace runtime objects
     rules: "RuleUseCases"
+    #: R01 declarative, versioned business metrics over runtime object snapshots
+    business_metrics: "MetricUseCases"
+    #: R04 metadata lineage for a property or a real metric evaluation
+    lineage: "LineageUseCases"
     #: P1 business events (contract/subscription/emit chain exposed to the
     #: API); it shares one EventLog with the platform outbox ``events`` above
     business_events: "EventUseCases"
@@ -205,6 +221,8 @@ class Platform:
     llm_config: "LlmConfig"
     releases: "ReleaseUseCases"
     state: "StateUseCases"
+    #: Q01 unified materialized/virtual object read protocol
+    unified_objects: "UnifiedObjectQuery"
     #: lightweight ontology engineering workflow (rounds, CQs, samples,
     #: acceptance runs, review records) around the existing publish gate
     workflow: "WorkflowUseCases"
@@ -214,6 +232,8 @@ class Platform:
     reconciler: Reconciler
     controller: DriftController
     metrics: WorkspaceMetrics
+    #: G02 read-only fault-finding view over audits/requests/rules/actions/runs
+    diagnostics: "WorkspaceDiagnostics"
     service_levels: ServiceLevels
     history: StateHistory
     objectives: ObjectiveUseCases
@@ -358,6 +378,7 @@ class OntologyUseCases:
         self.update_meta = UpdateOntologyMeta(ctx)
         self.discard_draft = DiscardOntologyDraft(ctx)
         self.lint = LintOntology(ctx)
+        self.impact = OntologyImpact(ctx)
         self.describe_runtime = DescribeRuntime(ctx)
 
 
@@ -367,6 +388,7 @@ class DataUseCases:
         self.update_source = UpdateDataSource(ctx)
         self.test_source = TestDataSource(ctx)
         self.preview_source = PreviewDataSource(ctx)
+        self.diagnose_source = DiagnoseDataSource(ctx)
         self.create_projection = CreateProjection(ctx)
         self.update_projection = UpdateProjection(ctx)
         self.run_projection = RunProjection(ctx)
@@ -416,6 +438,11 @@ class ApplicationUseCases:
         self.get_spec = GetApplicationSpec(ctx)
         self.add_interaction = AddInteraction(ctx)
         self.remove_interaction = RemoveInteraction(ctx)
+        # F06 multi-page orchestration and published version history
+        self.set_pages = SetApplicationPages(ctx)
+        self.preview_page = PreviewApplicationPage(ctx)
+        self.versions = ListApplicationVersions(ctx)
+        self.rollback_version = RollbackApplicationVersion(ctx)
 
 
 class EventUseCases:
@@ -566,11 +593,14 @@ def build_platform(config: PlatformConfig | None = None) -> Platform:
         capabilities=CapabilityUseCases(ctx, publisher),
         applications=ApplicationUseCases(ctx),
         rules=RuleUseCases(ctx),
+        business_metrics=MetricUseCases(ctx),
+        lineage=LineageUseCases(ctx, MetricUseCases(ctx)),
         business_events=EventUseCases(ctx, event_log),
         intelligence=IntelligenceUseCases(ctx),
         llm_config=LlmConfig(ctx),
         releases=ReleaseUseCases(ctx),
         state=StateUseCases(ctx),
+        unified_objects=UnifiedObjectQuery(ctx),
         workflow=WorkflowUseCases(ctx, publisher),
         events=event_log,
         dispatcher=Dispatcher(ctx),
@@ -578,6 +608,7 @@ def build_platform(config: PlatformConfig | None = None) -> Platform:
         reconciler=Reconciler(ctx),
         controller=DriftController(ctx),
         metrics=WorkspaceMetrics(ctx),
+        diagnostics=WorkspaceDiagnostics(ctx),
         service_levels=ServiceLevels(ctx),
         history=StateHistory(ctx),
         objectives=ObjectiveUseCases(ctx),

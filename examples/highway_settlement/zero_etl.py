@@ -51,6 +51,29 @@ def setup(platform, directory):
     return wid, aid, spec
 
 
+def bind_route(platform, wid, aid, spec):
+    """Add a bounded PassRecord → Gantry → Section path to the demo."""
+    source = platform.data.connect_source(
+        wid, "admin", "路网", "static", config={},
+        assets=[{"name": "gantries", "config": {"rows": demo.GANTRY}},
+                {"name": "sections", "config": {"rows": demo.SECTIONS}}])
+
+    def mapping(asset):
+        return dict(next(m for m in demo.OBJECT_MAPPINGS if m["asset"] == asset),
+                    source_id=source["id"])
+
+    platform.applications.add_query(
+        wid, aid, "admin", "route", "PassRecord",
+        expand=[{"relation": "enters", "direction": "out"}])
+    section = dict(direction="in", local="section_id", remote="$id", target=mapping("sections"))
+    gate = dict(local="entry_gantry", remote="$id", target=mapping("gantries"),
+                joins={"has_gantry": section})
+    plan = dict(spec, joins={"enters": gate})
+    configure = platform.applications.read_plans.configure
+    configure(wid, aid, "admin", "route", plan)
+    return plan
+
+
 def reconcile(result, *, closed_batch=False):
     """Only for the sample's single currency and unique, effective split rows."""
     amounts = defaultdict(list)
@@ -77,7 +100,8 @@ def main():
             directory.mkdir(parents=True, exist_ok=False)
         platform = demo.build_platform(demo.PlatformConfig(
             store="sqlite", db_path=str(directory / "platform.db")))
-        wid, aid, _ = setup(platform, directory)
+        wid, aid, spec = setup(platform, directory)
+        bind_route(platform, wid, aid, spec)
         result = platform.applications.run_query(wid, aid, "admin", "trace_pass", PARAMS)
         print(wid, aid, json.dumps(result["meta"], ensure_ascii=False, indent=2))
         print(dict(reconcile(result, closed_batch=True)))

@@ -16,11 +16,17 @@ function bindings stay inside the platform (design.txt §19/§42 第二原则).
 
 from __future__ import annotations
 
+import math
+import re
+from datetime import date
 from dataclasses import dataclass, field
 
 from ...errors import ValidationError
+from ..values import ObjectRef
 
 IMPLEMENTATION_KINDS = ("python", "workflow", "agent")
+INPUT_TYPES = ("string", "number", "integer", "boolean", "date", "object_ref")
+RISK_LEVELS = ("normal", "high")
 
 # Workflow step kinds (v0.1): observation, invocation, tiny reductions and
 # one bounded mutation primitive (set_property -> gateway.apply_delta).
@@ -74,15 +80,35 @@ class CapabilityInput:
     name: str
     type: str = "string"
     description: str = ""
+    #: Required inputs must never fall back to a placeholder or an omitted key.
+    required: bool = True
+    #: Closed value set. Enum values use the same JSON scalar type as ``type``.
+    enum: list | None = None
+    #: Numeric bounds for number/integer; ISO YYYY-MM-DD bounds for date.
+    minimum: object | None = None
+    maximum: object | None = None
+    #: Optional referenced object type for an object_ref input.
+    object_type: str | None = None
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "type": self.type, "description": self.description}
+        return {
+            "name": self.name, "type": self.type,
+            "description": self.description, "required": self.required,
+            "enum": list(self.enum) if isinstance(self.enum, list) else self.enum,
+            "minimum": self.minimum, "maximum": self.maximum,
+            "object_type": self.object_type,
+        }
 
     @classmethod
     def from_dict(cls, data: dict) -> "CapabilityInput":
         return cls(
             name=data["name"], type=data.get("type", "string"),
             description=data.get("description", ""),
+            required=data.get("required", True),
+            enum=data.get("enum"),
+            minimum=data.get("minimum"),
+            maximum=data.get("maximum"),
+            object_type=data.get("object_type"),
         )
 
 
@@ -103,6 +129,8 @@ class Capability:
     #: independently of the implementation; effects make the blast radius
     #: explicit instead of implicit.
     contract: dict = field(default_factory=dict)
+    #: "normal" asks once; "high" needs an explicit second confirmation.
+    risk: str = "normal"
     lifecycle: str = "draft"
     created_at: str = ""
     updated_at: str = ""
@@ -123,6 +151,7 @@ class Capability:
             "inputs": [i.to_dict() for i in self.inputs],
             "implementation": self.implementation.to_dict(),
             "contract": dict(self.contract),
+            "risk": self.risk,
             "lifecycle": self.lifecycle,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -140,6 +169,7 @@ class Capability:
             inputs=[CapabilityInput.from_dict(i) for i in data.get("inputs", [])],
             implementation=Implementation.from_dict(data.get("implementation", {})),
             contract=dict(data.get("contract") or {}),
+            risk=data.get("risk", "normal"),
             lifecycle=data.get("lifecycle", "draft"),
             created_at=data.get("created_at", ""),
             updated_at=data.get("updated_at", ""),
@@ -208,7 +238,8 @@ def validate_contract(contract: dict) -> list[str]:
     return problems
 
 
-def validate_capability(capability: Capability) -> list[str]:
+def validate_capability(capability: Capability,
+                        object_types: set[str] | None = None) -> list[str]:
     problems: list[str] = []
     if not capability.key or set(capability.key) - set(
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
@@ -228,6 +259,151 @@ def validate_capability(capability: Capability) -> list[str]:
     elif impl.kind == "agent" and not impl.goal.strip():
         problems.append("agent implementation needs a 'goal'")
     problems.extend(validate_contract(capability.contract or {}))
+    problems.extend(validate_capability_inputs(capability.inputs))
+    if object_types is not None:
+        for item in capability.inputs:
+            if (item.type == "object_ref" and item.object_type
+                    and item.object_type not in object_types):
+                problems.append(
+                    f"input {item.name!r}: object_type "
+                    f"{item.object_type!r} is not an object type in the ontology")
+    if capability.risk not in RISK_LEVELS:
+        problems.append(
+            f"risk {capability.risk!r} not in {list(RISK_LEVELS)}")
+    return problems
+
+
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _is_date(value) -> bool:
+    if not isinstance(value, str) or not _ISO_DATE.fullmatch(value):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_number(value) -> bool:
+    return (type(value) in (int, float)
+            and not isinstance(value, bool) and math.isfinite(value))
+
+
+def _matches_input_type(value, kind: str) -> bool:
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "number":
+        return _is_number(value)
+    if kind == "integer":
+        return type(value) is int
+    if kind == "boolean":
+        return type(value) is bool
+    if kind == "date":
+        return _is_date(value)
+    if kind == "object_ref":
+        try:
+            ObjectRef.parse(value)
+        except (ValidationError, TypeError):
+            return False
+        return True
+    return False
+
+
+def validate_capability_inputs(inputs: list[CapabilityInput]) -> list[str]:
+    """Validate the input contract, not just the synchronous form checks."""
+    problems: list[str] = []
+    seen: set[str] = set()
+    for i, item in enumerate(inputs):
+        where = f"input {i}"
+        if not isinstance(item, CapabilityInput):
+            problems.append(f"{where}: expected a CapabilityInput object")
+            continue
+        name = item.name.strip() if isinstance(item.name, str) else ""
+        if not name:
+            problems.append(f"{where}: name must not be empty")
+        elif name in seen:
+            problems.append(f"{where}: duplicate input name {name!r}")
+        seen.add(name)
+        where = f"input {name!r}"
+        if item.type not in INPUT_TYPES:
+            problems.append(
+                f"{where}: type {item.type!r} not in {list(INPUT_TYPES)}")
+            continue
+        if type(item.required) is not bool:
+            problems.append(f"{where}: required must be a boolean")
+        if item.enum is not None:
+            if not isinstance(item.enum, list) or not item.enum:
+                problems.append(f"{where}: enum must be a non-empty list")
+            elif any(not _matches_input_type(v, item.type) for v in item.enum):
+                problems.append(
+                    f"{where}: every enum value must match type {item.type}")
+        if item.minimum is not None or item.maximum is not None:
+            if item.type in ("number", "integer"):
+                for label, value in (("minimum", item.minimum), ("maximum", item.maximum)):
+                    if value is not None and not _is_number(value):
+                        problems.append(f"{where}: {label} must be a finite number")
+                if (_is_number(item.minimum) and _is_number(item.maximum)
+                        and item.minimum > item.maximum):
+                    problems.append(f"{where}: minimum must not exceed maximum")
+            elif item.type == "date":
+                for label, value in (("minimum", item.minimum), ("maximum", item.maximum)):
+                    if value is not None and not _is_date(value):
+                        problems.append(f"{where}: {label} must be YYYY-MM-DD")
+                if (_is_date(item.minimum) and _is_date(item.maximum)
+                        and item.minimum > item.maximum):
+                    problems.append(f"{where}: minimum must not exceed maximum")
+            else:
+                problems.append(
+                    f"{where}: minimum/maximum are supported only for number, integer and date")
+        if item.object_type is not None and not isinstance(item.object_type, str):
+            problems.append(f"{where}: object_type must be a string")
+        if item.object_type and item.type != "object_ref":
+            problems.append(f"{where}: object_type is only valid for object_ref")
+    return problems
+
+
+def validate_invocation_inputs(capability: Capability,
+                               args: dict | None) -> list[str]:
+    """Validate typed action arguments against the published capability.
+
+    ``False`` and ``0`` are valid values; missing and empty strings are not.
+    Optional inputs may be omitted. The function is deliberately pure so the
+    HTTP path, Agent runner and workflow lifecycle all get the same judgement.
+    """
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        return ["arguments must be an object"]
+    problems: list[str] = []
+    for item in capability.inputs:
+        value = args.get(item.name)
+        missing = item.name not in args or value is None or value == ""
+        if missing:
+            if item.required:
+                problems.append(f"{item.name} is required")
+            continue
+        if not _matches_input_type(value, item.type):
+            problems.append(f"{item.name} must be {item.type}")
+            continue
+        if item.type == "object_ref" and item.object_type:
+            ref = ObjectRef.parse(value)
+            if ref.type != item.object_type:
+                problems.append(
+                    f"{item.name} must reference {item.object_type}, got {ref.type}")
+        if item.enum is not None and value not in item.enum:
+            problems.append(f"{item.name} must be one of {item.enum}")
+        if item.type in ("number", "integer"):
+            if item.minimum is not None and value < item.minimum:
+                problems.append(f"{item.name} must be >= {item.minimum}")
+            if item.maximum is not None and value > item.maximum:
+                problems.append(f"{item.name} must be <= {item.maximum}")
+        elif item.type == "date":
+            if item.minimum is not None and value < item.minimum:
+                problems.append(f"{item.name} must be on or after {item.minimum}")
+            if item.maximum is not None and value > item.maximum:
+                problems.append(f"{item.name} must be on or before {item.maximum}")
     return problems
 
 

@@ -6,12 +6,12 @@ import {
 import {
   api, type CanaryCheck, type CanaryStatus, type ControllerCycle, type ControllerProposal,
   type DomainEvent, type ReconcileResult, type ReleaseList, type SchedulerTask, type SloReport,
-  type VerifyResult, type WorkspaceMetrics,
+  type VerifyResult, type WorkspaceDiagnostic, type WorkspaceMetrics,
 } from "../api";
 import { useAction, usePlatform } from "../store";
 import {
   Btn, Card, Drawer, Empty, ErrorNote, Field, Loading, PageHead,
-  Select, Skeleton, Stat, Tag, TextInput, useLoad,
+  Select, Skeleton, Stat, TableWrap, Tag, TextInput, useLoad,
 } from "../ui";
 import {
   fmtNum, fmtPct, fmtRelative, fmtSeconds, fmtTime, INDICATOR_LABEL,
@@ -30,6 +30,7 @@ const TABS = [
   { id: "releases", label: "发布与部署" },
   { id: "events", label: "事件与投递" },
   { id: "health", label: "校验与纠偏" },
+  { id: "diagnostics", label: "故障诊断" },
 ];
 
 /** 运行页：观测、发布、事件与新治理闭环都在这里完成。 */
@@ -506,6 +507,7 @@ export function OperationsView() {
       {tab === "events" && <EventsTab />}
 
       {tab === "health" && <HealthTab objectTypes={objectTypes} />}
+      {tab === "diagnostics" && <DiagnosticsTab wid={wid} />}
     </>
   );
 }
@@ -958,4 +960,195 @@ function HealthTab({ objectTypes }: { objectTypes: string[] }) {
       </Card>
     </>
   );
+}
+
+function diagMs(value: number | null | undefined): string {
+  return value == null ? "–" : `${fmtNum(value)} ms`;
+}
+
+function DiagnosticsTab({wid}: {wid: string | null}) {
+  const [windowSeconds, setWindowSeconds] = useState(3600);
+  const diag = useLoad<WorkspaceDiagnostic | null>(
+    () => (wid ? api.diagnostics(wid, windowSeconds) : Promise.resolve(null)),
+    [wid, windowSeconds]);
+  const d = diag.data;
+  const timeout = d?.drill.timeout;
+  return <>
+    <div className="banner info">
+      <b>故障诊断 · 只读观测</b>
+      <div>把已有查询审计、源端读取步骤、规则评估、动作执行记录与投影运行合并成一次诊断；不会触发查询、动作或改动任何数据。</div>
+      <div className="btn-row">
+        <Field label="观测窗口">
+          <Select aria-label="诊断窗口" value={String(windowSeconds)}
+                  onChange={e => setWindowSeconds(Number(e.target.value))}>
+            <option value="3600">最近 1 小时</option>
+            <option value="21600">最近 6 小时</option>
+            <option value="86400">最近 24 小时</option>
+            <option value="604800">最近 7 天</option>
+          </Select>
+        </Field>
+        <Btn variant="subtle" busy={diag.loading} onClick={() => diag.reload()}>刷新诊断</Btn>
+      </div>
+    </div>
+    {diag.error && <ErrorNote text={diag.error} onRetry={diag.reload}/>}
+    {diag.loading && !d && <Skeleton rows={10}/>}
+    {d && <>
+      {timeout ? <div className="banner warn" data-diagnostic-timeout>
+        <b>最近一次查询超时 · {timeout.application_name} / {timeout.alias}</b>
+        <div>
+          {timeout.error_code} · {timeout.duration_ms ?? "–"} ms · 可重试：
+          {timeout.retryable ? "是" : "否"} · 追踪号 <span className="mono">{timeout.trace_id}</span>
+        </div>
+        {timeout.failure_step ? <dl className="kv">
+          <div className="kv-pair"><dt>失败步骤</dt>
+            <dd>{timeout.failure_step.operation} · {timeout.failure_step.object_type}</dd></div>
+          <div className="kv-pair"><dt>源端</dt>
+            <dd>{timeout.failure_step.source_name || timeout.failure_step.source_id}
+              {" · "}{timeout.failure_step.kind}</dd></div>
+          <div className="kv-pair"><dt>资产 / 路径</dt>
+            <dd className="mono">{timeout.failure_step.asset}
+              {" · "}{timeout.failure_step.path?.length
+                ? timeout.failure_step.path.join(" → ") : "根查询"}</dd></div>
+        </dl> : <p>审计没有记录具体读取步骤；请查看错误类型与追踪号。</p>}
+      </div> : <div className="banner info" data-diagnostic-timeout-missing>
+        当前窗口没有源端超时。可注入一次慢源超时后刷新，诊断会用失败步骤的
+        source / asset / path 定位到具体环节。
+      </div>}
+
+      <Card title="查询耗时与源端请求"
+            sub="成功率、平均/最大/P95 耗时与每次源端读取；超时记录保留失败步骤。"
+            aside={<Tag kind="plain">{d.query.total} 次查询</Tag>}>
+        <div className="chips">
+          <Tag kind="plain">成功 {d.query.total - d.query.failed}</Tag>
+          <Tag kind={d.query.failed ? "warn" : "plain"}>失败 {d.query.failed}</Tag>
+          <Tag kind={d.query.timeout_count ? "warn" : "plain"}>超时 {d.query.timeout_count}</Tag>
+          <Tag kind="plain">平均 {diagMs(d.query.latency.avg_ms)}</Tag>
+          <Tag kind="plain">最大 {diagMs(d.query.latency.max_ms)}</Tag>
+          <Tag kind="plain">P95 {diagMs(d.query.latency.p95_ms)}</Tag>
+        </div>
+        {d.query.recent_failures.length > 0 && <TableWrap auto>
+          <table data-diagnostic-query-failures>
+            <thead><tr><th>时间</th><th>应用 / 查询</th><th>错误</th><th>耗时</th><th>失败步骤</th></tr></thead>
+            <tbody>
+              {d.query.recent_failures.map((item, index) => <tr key={`${item.trace_id || index}`}>
+                <td className="nowrap mono">{fmtTime(item.ts)}</td>
+                <td className="wrap">{item.application_name} / {item.alias}</td>
+                <td className="wrap">{item.error_code || "失败"}
+                  <div className="muted small">{item.error_type || ""}</div></td>
+                <td className="nowrap">{diagMs(item.duration_ms)}</td>
+                <td className="wrap">{item.failure_step
+                  ? `${item.failure_step.asset} · ${item.failure_step.path?.join(" → ") || "根"}`
+                  : "—"}</td>
+              </tr>)}
+            </tbody>
+          </table>
+        </TableWrap>}
+        {d.query.source_requests.length > 0 ? <TableWrap auto>
+          <table data-diagnostic-source-requests>
+            <thead><tr><th>时间</th><th>应用 / 查询</th><th>源 / 资产</th><th>类型</th>
+              <th>路径</th><th>行</th><th>耗时</th><th>读取时间</th></tr></thead>
+            <tbody>
+              {d.query.source_requests.map((req, index) => <tr key={`${req.trace_id}:${index}`}>
+                <td className="nowrap mono">{fmtTime(req.ts)}</td>
+                <td className="wrap">{req.application_name} / {req.alias}</td>
+                <td className="wrap">{req.source_name || req.source_id}
+                  <div className="mono small">{req.asset}</div></td>
+                <td className="nowrap">{req.kind}</td>
+                <td className="wrap">{req.path.length ? req.path.join(" → ") : "根"}</td>
+                <td className="nowrap mono">{req.rows ?? "–"}</td>
+                <td className="nowrap mono">{diagMs(req.elapsed_ms)}</td>
+                <td className="nowrap mono">{req.cache_hit ? "缓存 " : ""}{fmtTime(req.read_at)}</td>
+              </tr>)}
+            </tbody>
+          </table>
+        </TableWrap> : <Empty title="窗口内没有成功的源端读取"
+          hint="先运行一次外部查询，或只出现超时/失败；失败记录见上表。"/>}
+      </Card>
+
+      <div className="bento">
+        <div className="col-6">
+          <Card title="规则执行"
+                sub="窗口内 rule.evaluate 审计的次数、对象/规则数量、命中与耗时。"
+                aside={<Tag kind="plain">{d.rules.total} 次评估</Tag>}>
+            <div className="chips">
+              <Tag kind="plain">评估对象 {d.rules.evaluated_objects}</Tag>
+              <Tag kind="plain">评估规则 {d.rules.evaluated_rules}</Tag>
+              <Tag kind={d.rules.violations ? "warn" : "plain"}>命中 {d.rules.violations}</Tag>
+              <Tag kind="plain">平均 {diagMs(d.rules.latency.avg_ms)}</Tag>
+              <Tag kind="plain">最大 {diagMs(d.rules.latency.max_ms)}</Tag>
+            </div>
+            {!d.rules.total && <Empty title="窗口内没有规则评估"
+              hint="到对象或规则页评估一次，诊断会记录实际执行和耗时。"/>}
+            {d.rules.latest && <p className="muted small">
+              最近一次 {fmtTime(d.rules.latest.ts)} · {d.rules.latest.target}
+            </p>}
+          </Card>
+        </div>
+        <div className="col-6">
+          <Card title="动作失败"
+                sub="动作执行记录的状态与失败原因；refused/unknown 不会被当成成功。"
+                aside={<Tag kind={d.actions.failure_count ? "warn" : "plain"}>
+                  失败 {d.actions.failure_count}</Tag>}>
+            <div className="chips">
+              <Tag kind="plain">执行 {d.actions.total}</Tag>
+              <Tag kind="plain">成功 {d.actions.statuses.succeeded || 0}</Tag>
+              <Tag kind="plain">失败 {d.actions.statuses.failed || 0}</Tag>
+              <Tag kind="plain">拒绝 {d.actions.statuses.refused || 0}</Tag>
+              <Tag kind="plain">未知 {d.actions.statuses.unknown || 0}</Tag>
+              <Tag kind="plain">平均 {diagMs(d.actions.latency.avg_ms)}</Tag>
+            </div>
+            {!d.actions.failures.length
+              ? <Empty title="窗口内没有失败动作" hint="暂无 failed / refused / unknown 执行记录。"/>
+              : <TableWrap auto>
+                <table data-diagnostic-action-failures>
+                  <thead><tr><th>能力</th><th>目标</th><th>状态</th><th>错误</th><th>耗时</th></tr></thead>
+                  <tbody>
+                    {d.actions.failures.map((item, index) => <tr key={item.execution_id || index}>
+                      <td className="nowrap mono">{item.function}</td>
+                      <td className="nowrap mono">{item.target || "–"}</td>
+                      <td className="nowrap"><Tag kind="warn">{item.status}</Tag></td>
+                      <td className="wrap">{item.error || "无错误文本"}</td>
+                      <td className="nowrap">{diagMs(item.duration_ms)}</td>
+                    </tr>)}
+                  </tbody>
+                </table>
+              </TableWrap>}
+          </Card>
+        </div>
+      </div>
+
+      <Card title="数据新鲜度"
+            sub={`投影最近运行与成功时间；超过 3600 秒标 stale。生成于 ${fmtTime(d.generated_at)}`}>
+        {!d.data_freshness.projections.length
+          ? <Empty title="没有投影" hint="没有可计算新鲜度的投影，先到数据页运行一次同步。"/>
+          : <TableWrap auto>
+            <table data-diagnostic-freshness>
+              <thead><tr><th>投影</th><th>数据源</th><th>最近状态</th>
+                <th>最近成功</th><th>距离现在</th><th>最近运行</th></tr></thead>
+              <tbody>
+                {d.data_freshness.projections.map(item => <tr key={item.projection_id}>
+                  <td className="wrap"><b>{item.projection_name}</b></td>
+                  <td className="wrap">{item.datasource_name}</td>
+                  <td className="nowrap"><Tag kind={item.last_status === "succeeded" ? "ok" : "warn"}>
+                    {item.last_status}</Tag></td>
+                  <td className="nowrap mono">{fmtTime(item.last_success_at)}</td>
+                  <td className="nowrap">{item.age_seconds == null
+                    ? "–" : fmtSeconds(item.age_seconds)}
+                    {item.stale && <Tag kind="warn">stale</Tag>}</td>
+                  <td className="wrap">{item.reason || "最近一次运行成功"}</td>
+                </tr>)}
+              </tbody>
+            </table>
+          </TableWrap>}
+        <p className="muted small">
+          最近外部读取时间：{fmtTime(d.data_freshness.latest_external_read_at)}
+          {" · "}运行时最新变更序号：{d.data_freshness.latest_change_seq}
+        </p>
+      </Card>
+      <Card title="超时演练定位">
+        <p>{d.drill.guidance}</p>
+        <p className="muted small">本页只读取审计记录。真实超时来自源端读取失败；可用只读绑定和短 timeout_ms 在隔离环境重演。</p>
+      </Card>
+    </>}
+  </>;
 }

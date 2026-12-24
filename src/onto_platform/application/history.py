@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from ..errors import ValidationError
+from ..errors import AccessDeniedError, ValidationError
 from .common import ApplicationContext
 
 
@@ -40,8 +40,10 @@ class StateHistory:
                     limit: int = 50) -> dict:
         self._ctx.require(actor, workspace_id, "viewer")
         gateway = self._ctx.gateway_for(workspace_id)
+        redacted = self.redact_changes(
+            workspace_id, actor, gateway.observe_changes(0))
         entries = []
-        for entry in gateway.observe_changes(0):
+        for entry in redacted:
             touches = [c for c in entry.get("changes") or []
                        if ref in (c.get("object"), c.get("source"), c.get("target"))]
             if touches:
@@ -51,6 +53,157 @@ class StateHistory:
         head = entries[-1]["seq"] if entries else 0
         return {"ref": ref, "changes": entries[-limit:] if limit else entries,
                 "head_seq": head, "oldest_seq": gateway.oldest_change_seq()}
+
+    def visible_changes(self, workspace_id: str, actor: str,
+                        after: int = 0) -> list[dict]:
+        """Workspace change stream after the same read policy as object reads.
+
+        Property values in changes are history too: a reader who cannot see
+        an object (row scope) or a masked field must not read them through the
+        change log.  Unknown change kinds fail closed.
+        """
+        self._ctx.require(actor, workspace_id, "viewer")
+        gateway = self._ctx.gateway_for(workspace_id)
+        return self.redact_changes(
+            workspace_id, actor, gateway.observe_changes(after))
+
+    def visible_properties(self, workspace_id: str, actor: str, ref: str,
+                            properties: dict) -> dict | None:
+        security = self._ctx.security
+        if security is None:
+            return dict(properties)
+        object_type, _, object_id = str(ref).partition("/")
+        obj = {"type": object_type, "id": object_id,
+               "properties": dict(properties or {})}
+        try:
+            kept = security.filter_objects(
+                workspace_id, actor, [obj], resource_type=object_type)
+        except AccessDeniedError:
+            return None
+        if not kept:
+            return None
+        return dict(kept[0].get("properties") or {})
+
+    def redact_changes(self, workspace_id: str, actor: str,
+                        entries: list[dict]) -> list[dict]:
+        security = self._ctx.security
+        if security is None:
+            return entries
+        gateway = self._ctx.gateway_for(workspace_id)
+        result: list[dict] = []
+
+        def redact(change: dict) -> dict | None:
+            kind = change.get("kind")
+            if kind == "create_object":
+                props = self.visible_properties(
+                    workspace_id, actor, change.get("object", ""),
+                    change.get("properties") or {})
+                if props is None:
+                    return None
+                return {**change, "properties": props}
+            if kind == "set_property":
+                ref = str(change.get("object") or "")
+                prop = str(change.get("property") or "")
+                current = gateway.get_object(ref) or {}
+                base = dict(current.get("properties") or {})
+                old_props = dict(base)
+                new_props = dict(base)
+                old_props[prop] = change.get("old")
+                new_props[prop] = change.get("new")
+                visible_old = self.visible_properties(
+                    workspace_id, actor, ref, old_props)
+                visible_new = self.visible_properties(
+                    workspace_id, actor, ref, new_props)
+                if visible_old is None or visible_new is None:
+                    return None
+                out = {**change}
+                has_old = "old" in change
+                has_new = "new" in change
+                if ((has_old and prop not in visible_old)
+                        or (has_new and prop not in visible_new)):
+                    out.pop("old", None)
+                    out.pop("new", None)
+                    out["masked"] = True
+                else:
+                    if has_old:
+                        out["old"] = visible_old.get(prop)
+                    if has_new:
+                        out["new"] = visible_new.get(prop)
+                return out
+            if kind in {"link", "unlink"}:
+                for endpoint in ("source", "target"):
+                    ref = str(change.get(endpoint) or "")
+                    current = gateway.get_object(ref)
+                    if current is None:
+                        return None
+                    if self.visible_properties(
+                            workspace_id, actor, ref,
+                            current.get("properties") or {}) is None:
+                        return None
+                return dict(change)
+            if kind == "delete_object":
+                if "properties" in change:
+                    props = self.visible_properties(
+                        workspace_id, actor, change.get("object", ""),
+                        change.get("properties") or {})
+                    if props is None:
+                        return None
+                    return {**change, "properties": props}
+                return dict(change)
+            return None
+
+        for entry in entries:
+            changes = []
+            for change in entry.get("changes") or []:
+                if isinstance(change, dict):
+                    kept = redact(change)
+                    if kept is not None:
+                        changes.append(kept)
+            if changes:
+                result.append({**entry, "changes": changes})
+        return result
+
+    def redact_audit_entries(self, workspace_id: str, actor: str,
+                             entries: list[dict]) -> list[dict]:
+        """Apply object-read row scope/field masks to audit detail values.
+
+        Audit remains the immutable forensic record; this is only a read
+        projection for a particular caller.  State-update property values and
+        capability action diffs are the two detail shapes that embed runtime
+        values.  Other audit details are counts/ids/decisions and stay intact.
+        """
+        self._ctx.require(actor, workspace_id, "viewer")
+        gateway = self._ctx.gateway_for(workspace_id)
+        result: list[dict] = []
+        for entry in entries:
+            detail = dict(entry.get("detail") or {})
+            action = entry.get("action")
+            if action == "state.object.update":
+                ref = str(entry.get("target") or "")
+                props = detail.get("properties")
+                if isinstance(props, dict):
+                    current = gateway.get_object(ref) or {}
+                    base = {**(current.get("properties") or {}), **props}
+                    visible = self.visible_properties(
+                        workspace_id, actor, ref, base)
+                    if visible is None:
+                        detail.pop("properties", None)
+                        detail["masked"] = True
+                    else:
+                        shown = {key: visible.get(key) for key in props
+                                 if key in visible}
+                        if shown != props:
+                            detail["masked"] = True
+                        detail["properties"] = shown
+            elif action == "capability.invoke" and isinstance(
+                    detail.get("changes"), list):
+                redacted = self.redact_changes(
+                    workspace_id, actor,
+                    [{"changes": detail.get("changes") or []}])
+                detail["changes"] = (
+                    redacted[0]["changes"] if redacted else [])
+            result.append({**entry, "detail": detail})
+        return result
 
     def object_as_of(self, workspace_id: str, actor: str, ref: str,
                      seq: int) -> dict:
@@ -66,6 +219,12 @@ class StateHistory:
                               lambda entry: int(entry["seq"]) > seq)
         head = gateway.observe_changes(0)
         head_seq = int(head[-1]["seq"]) if head else 0
+        if result["exists"]:
+            visible = self.visible_properties(
+                workspace_id, actor, ref, result["properties"])
+            if visible is None:
+                return None
+            result["properties"] = visible
         return {
             "ref": ref,
             "as_of_seq": seq,
@@ -99,6 +258,12 @@ class StateHistory:
         result = self._replay(
             gateway, ref, lambda entry: _parse_time(entry["ts"]) > cutoff)
         head = entries[-1]["seq"] if entries else 0
+        if result["exists"]:
+            visible = self.visible_properties(
+                workspace_id, actor, ref, result["properties"])
+            if visible is None:
+                return None
+            result["properties"] = visible
         return {
             "ref": ref,
             "as_of": at,

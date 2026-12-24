@@ -250,6 +250,328 @@ class PreviewDataSource:
                 "columns": columns, "rows": rows[:limit_value]}
 
 
+def _diagnostic_runtime_counts(ctx: ApplicationContext, workspace_id: str) -> dict | None:
+    """Object counts before/after a diagnosis; never used to mutate anything."""
+    try:
+        gateway = ctx.gateway_for(workspace_id)
+        described = gateway.describe()
+    except Exception:
+        return None
+    counts: dict[str, int] = {}
+    for item in described.get("objects") or []:
+        name = str(item.get("name") or "") if isinstance(item, dict) else ""
+        if not name:
+            continue
+        try:
+            counts[name] = len(gateway.find_objects(name, report=True)["objects"])
+        except Exception:
+            counts[name] = -1
+    return counts
+
+
+def _diagnostic_type(values: list) -> str:
+    values = [value for value in values if value is not None and value != ""]
+    if not values:
+        return "unknown"
+    if all(isinstance(value, bool) for value in values):
+        return "boolean"
+    if all(isinstance(value, (int, float)) and not isinstance(value, bool)
+           for value in values):
+        return "integer" if all(isinstance(value, int) for value in values) else "number"
+    return "string"
+
+
+def _diagnostic_filter(row: dict, row_filter: dict) -> bool:
+    return all(row.get(key) == value for key, value in (row_filter or {}).items())
+
+
+def _spec_uses_source(spec, source_id: str) -> bool:
+    if isinstance(spec, dict):
+        if str(spec.get("source_id") or "") == source_id:
+            return True
+        return any(_spec_uses_source(value, source_id)
+                   for key, value in spec.items() if key != "source_id")
+    if isinstance(spec, list):
+        return any(_spec_uses_source(value, source_id) for value in spec)
+    return False
+
+
+class DiagnoseDataSource:
+    """Read every declared asset, then compare it with mappings and last snapshot.
+
+    Reading is the only operation performed against the source/runtime: this
+    use case never applies a SemanticDelta. It records a small schema snapshot
+    under its own document kind so the next diagnosis can report field drift.
+    """
+
+    def __init__(self, ctx: ApplicationContext) -> None:
+        self._ctx = ctx
+
+    def __call__(self, workspace_id: str, actor: str, source_id: str,
+                 sample_limit: int = 5) -> dict:
+        self._ctx.require(actor, workspace_id, "editor")
+        source = DataSource.from_dict(
+            self._ctx.must_get("datasource", workspace_id, source_id))
+        now = self._ctx.clock()
+        previous = self._ctx.repo.get(
+            "datasource_diagnostic", workspace_id, source_id) or {}
+        previous_assets = previous.get("assets") or {}
+        try:
+            limit = max(1, min(20, int(sample_limit)))
+        except (TypeError, ValueError):
+            limit = 5
+        projections = [
+            row for row in self._ctx.repo.list("projection", workspace_id)
+            if row.get("datasource_id") == source_id
+        ]
+        runs = [
+            row for row in self._ctx.repo.list("projection_run", workspace_id)
+            if any(row.get("projection_id") == p.get("id") for p in projections)
+        ]
+        read_plans = []
+        for row in self._ctx.repo.list("read_plan", workspace_id):
+            if _spec_uses_source(row.get("spec"), source_id):
+                read_plans.append({
+                    "kind": "read_plan", "id": row.get("id"),
+                    "app_id": row.get("app_id"), "alias": row.get("alias"),
+                    "revision": row.get("revision"), "status": "bound",
+                })
+
+        connection: dict = {"ok": False, "tested_at": now, "kind": source.kind}
+        try:
+            connector = _source_connector(source.kind, source.config, workspace_id)
+            _assert_connection(connector)
+            connection["ok"] = True
+        except Exception as exc:
+            connection["error"] = str(exc)
+            return self._result(
+                source, connection, [], [], [], read_plans, projections,
+                previous_assets, now, None)
+
+        before = _diagnostic_runtime_counts(self._ctx, workspace_id)
+        assets: list[dict] = []
+        changes: list[dict] = []
+        rows_by_asset: dict[str, list[dict]] = {}
+        for asset_name, asset in source.assets.items():
+            try:
+                rows = connector.fetch(asset.config)
+                if not isinstance(rows, list):
+                    raise TypeError("connector returned a non-list payload")
+            except Exception as exc:
+                assets.append({
+                    "name": asset_name, "ok": False, "error": str(exc),
+                    "row_count": 0, "columns": [], "column_types": {},
+                    "column_details": [], "null_counts": {}, "samples": {},
+                    "sample_rows": [],
+                })
+                continue
+            rows_by_asset[asset_name] = rows
+            ordered: list[str] = []
+            for row in rows:
+                if isinstance(row, dict):
+                    for key in row:
+                        if str(key) not in ordered:
+                            ordered.append(str(key))
+            details = []
+            nulls: dict[str, int] = {}
+            for column in ordered:
+                values = [row.get(column) for row in rows if isinstance(row, dict)]
+                null_count = sum(1 for value in values
+                                 if value is None or value == "")
+                nulls[column] = null_count
+                details.append({
+                    "name": column, "type": _diagnostic_type(values),
+                    "non_null": len(values) - null_count,
+                    "null_count": null_count,
+                })
+            samples = {}
+            for column in ordered:
+                seen = []
+                for row in rows:
+                    value = row.get(column) if isinstance(row, dict) else None
+                    if value is not None and value != "" and value not in seen:
+                        seen.append(value)
+                    if len(seen) >= 3:
+                        break
+                samples[column] = seen
+            assets.append({
+                "name": asset_name, "ok": True, "row_count": len(rows),
+                "columns": ordered,
+                "column_types": {item["name"]: item["type"] for item in details},
+                "column_details": details, "null_counts": nulls,
+                "samples": samples, "sample_rows": rows[:limit],
+            })
+            previous_schema = previous_assets.get(asset_name) or {}
+            prev_columns = list(previous_schema.get("columns") or [])
+            prev_types = previous_schema.get("column_types") or {}
+            current_types = {item["name"]: item["type"] for item in details}
+            current, before_set = set(ordered), set(prev_columns)
+            if not prev_columns:
+                changes.append({
+                    "asset": asset_name, "baseline": True,
+                    "added": [], "removed": [], "type_changes": [],
+                })
+            else:
+                changes.append({
+                    "asset": asset_name, "baseline": False,
+                    "added": sorted(current - before_set),
+                    "removed": sorted(before_set - current),
+                    "type_changes": [
+                        {"column": name, "before": prev_types.get(name),
+                         "after": current_types.get(name)}
+                        for name in sorted(current & before_set)
+                        if prev_types.get(name) and prev_types.get(name) != current_types.get(name)
+                    ],
+                })
+
+        bindings = self._binding_checks(
+            projections, runs, rows_by_asset, assets, source)
+        bindings.extend(read_plans)
+        after = _diagnostic_runtime_counts(self._ctx, workspace_id)
+        read_only = {
+            "ok": all(asset.get("ok") for asset in assets) and before == after,
+            "checked_assets": sum(1 for asset in assets if asset.get("ok")),
+            "runtime_unchanged": before == after,
+            "before": before, "after": after,
+        }
+        result = self._result(
+            source, connection, assets, changes, bindings, read_plans,
+            projections, previous_assets, now, read_only)
+        snapshot = {
+            "id": source_id, "workspace_id": workspace_id, "taken_at": now,
+            "assets": {
+                item["name"]: {
+                    "columns": item["columns"],
+                    "column_types": item["column_types"],
+                    "row_count": item["row_count"],
+                }
+                for item in assets if item.get("ok")
+            },
+        }
+        self._ctx.repo.put(
+            "datasource_diagnostic", workspace_id, source_id, snapshot)
+        self._ctx.audit_event(
+            actor, workspace_id, "data.diagnose", source_id,
+            {"assets": len(assets), "issues": len(result["issues"]),
+             "read_only": read_only["ok"]})
+        return result
+
+    def _binding_checks(self, projections: list[dict], runs: list[dict],
+                        rows_by_asset: dict[str, list[dict]],
+                        assets: list[dict], source: DataSource) -> list[dict]:
+        assets_by_name = {item["name"]: item for item in assets}
+        bindings = []
+        for projection in projections:
+            latest = None
+            for run in runs:
+                if run.get("projection_id") != projection.get("id"):
+                    continue
+                if latest is None or str(run.get("finished_at") or "") >= str(
+                        latest.get("finished_at") or ""):
+                    latest = run
+            issues: list[dict] = []
+            mapped_rows = 0
+            missing_ids = 0
+            duplicate_ids = 0
+            null_counts: dict[str, int] = {}
+            for mapping in projection.get("object_mappings") or []:
+                asset_name = str(mapping.get("asset") or "")
+                rows = rows_by_asset.get(asset_name)
+                info = assets_by_name.get(asset_name)
+                if rows is None or not info or not info.get("ok"):
+                    issues.append({
+                        "severity": "error", "code": "asset_unreadable",
+                        "message": f"映射引用的数据表 {asset_name!r} 无法读取",
+                    })
+                    continue
+                columns = set(info.get("columns") or [])
+                field_names = [str(item.get("source_field") or "")
+                               for item in mapping.get("fields") or []]
+                id_field = str(mapping.get("id_field") or "")
+                for name in dict.fromkeys([id_field, *field_names]):
+                    if name and name not in columns:
+                        issues.append({
+                            "severity": "error", "code": "missing_source_field",
+                            "message": f"映射字段 {name!r} 不在数据表 {asset_name} 的当前列中",
+                        })
+                selected = [row for row in rows
+                            if _diagnostic_filter(row, mapping.get("filter") or {})]
+                mapped_rows += len(selected)
+                seen: set[str] = set()
+                for row in selected:
+                    value = row.get(id_field)
+                    if value is None or value == "":
+                        missing_ids += 1
+                        continue
+                    text = str(value)
+                    if text in seen:
+                        duplicate_ids += 1
+                    else:
+                        seen.add(text)
+                for name in field_names:
+                    if name:
+                        null_counts[name] = null_counts.get(name, 0) + sum(
+                            1 for row in selected
+                            if row.get(name) is None or row.get(name) == "")
+            if not rows_by_asset and not issues:
+                issues.append({
+                    "severity": "warn", "code": "no_read_data",
+                    "message": "没有成功读取的数据表，无法完成绑定检查",
+                })
+            state = "never_run" if latest is None else str(latest.get("status") or "unknown")
+            bindings.append({
+                "kind": "projection", "id": projection.get("id"),
+                "name": projection.get("name"), "status": state,
+                "executed_success": state == "succeeded",
+                "bound_assets": sorted({str(m.get("asset")) for m in projection.get("object_mappings") or []}),
+                "last_run": ({
+                    "id": latest.get("id"), "status": latest.get("status"),
+                    "finished_at": latest.get("finished_at"),
+                    "checked_at": latest.get("checked_at"),
+                    "error": latest.get("error"),
+                    "objects_upserted": (latest.get("summary") or {}).get("objects_upserted"),
+                    "links_asserted": (latest.get("summary") or {}).get("links_asserted"),
+                } if latest else None),
+                "issues": issues,
+                "quality": {
+                    "mapped_rows": mapped_rows, "missing_ids": missing_ids,
+                    "duplicate_ids": duplicate_ids, "null_counts": null_counts,
+                },
+            })
+        return bindings
+
+    def _result(self, source: DataSource, connection: dict, assets: list[dict],
+                changes: list[dict], bindings: list[dict], read_plans: list[dict],
+                projections: list[dict], previous_assets: dict, now: str,
+                read_only: dict | None) -> dict:
+        issues = ([{"kind": "connection", "severity": "error",
+                    "message": connection.get("error")}]
+                  if not connection.get("ok") else [])
+        for asset in assets:
+            if not asset.get("ok"):
+                issues.append({"kind": "asset", "severity": "error",
+                               "message": f"{asset.get('name')}: {asset.get('error')}"})
+        for binding in bindings:
+            issues.extend({"kind": binding.get("kind"), "severity": item.get("severity"),
+                           "message": item.get("message")}
+                          for item in binding.get("issues") or [])
+        executed = any(binding.get("kind") == "projection"
+                       and binding.get("executed_success") for binding in bindings)
+        return {
+            "source": {"id": source.id, "name": source.name, "kind": source.kind},
+            "tested_at": now, "connection": connection,
+            "states": {
+                "configured": True,
+                "bound": bool(projections) or bool(read_plans),
+                "executed_success": executed,
+            },
+            "assets": assets, "field_changes": changes, "bindings": bindings,
+            "projections": projections, "read_plans": read_plans,
+            "read_only": read_only, "issues": issues,
+            "previous_snapshot": bool(previous_assets),
+        }
+
+
 def _validate_projection_definition(ctx: ApplicationContext, workspace_id: str,
                                     projection: Projection,
                                     source: DataSource) -> None:

@@ -4,9 +4,9 @@ import re
 from time import perf_counter
 from types import SimpleNamespace
 
-from ....errors import ValidationError
-from ..catalog import PERSPECTIVES
-from ..views.spatial import SPATIAL_VIEW_TYPES
+from onto_platform.errors import ValidationError
+from onto_platform.application.smartui.catalog import PERSPECTIVES
+from onto_platform.application.smartui.views.spatial import SPATIAL_VIEW_TYPES
 from .models import derive_capabilities, extract_program_tool_names
 from .planner import PERSPECTIVE_VIEW
 from .rules import digest

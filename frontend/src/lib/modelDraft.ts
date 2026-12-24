@@ -37,6 +37,13 @@ export function compileFields(rows:FieldDraft[], category:string, previous:strin
     }
     if(p.minimum!=null && p.maximum!=null && p.minimum>p.maximum) throw new Error(p.name+" 的最小值超过最大值");
     if(p.precision!=null && (!Number.isInteger(p.precision)||p.precision<0)) throw new Error(p.name+" 精度必须是非负整数");
+    p.derived=(p.derived||"").trim();
+    if(p.derived){
+      if(keyPart) throw new Error(p.name+" 派生属性不能作为身份键");
+      if(p.required) throw new Error(p.name+" 派生属性不能设为必填");
+      if(p.default!=null) throw new Error(p.name+" 派生属性不能指定默认值");
+      if(p.unique) throw new Error(p.name+" 派生属性不能设为唯一");
+    } else delete p.derived;
     let values:unknown[]=[];
     if(enumText.trim().startsWith("[")) {
       try {values=JSON.parse(enumText);} catch {throw new Error(p.name+" 枚举数组格式有误");}

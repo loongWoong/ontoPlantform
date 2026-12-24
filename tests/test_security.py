@@ -671,3 +671,36 @@ def test_state_find_applies_policy_scope_and_mask(http_server, platform):
     assert result["total"] == 1
     assert result["objects"][0]["properties"]["status"] == "free"
     assert result["objects"][0]["properties"]["name"] == "***"
+
+
+def test_stripped_object_properties_stay_absent(platform):
+    wid = seed_workspace(platform)
+    platform.workspaces.add_member(wid, "bob", "viewer", actor="admin")
+    document = _viewer_document()
+    for rule in document["actionPolicies"]:
+        if rule["action"] == "object.read":
+            rule["fieldMasks"] = [{"field": "plate", "mask": "strip"}]
+    _publish(platform, wid, document, approver="approver")
+    row = {"type": "Vehicle", "id": "V1", "properties": {"id": "business", "plate": "SECRET"}}
+    for service in (platform.security, platform.ctx.security):
+        result, = service.filter_objects(wid, "bob", [row], resource_type="Vehicle")
+        assert result["properties"] == {"id": "business"}
+        assert row["properties"]["plate"] == "SECRET"
+
+
+def test_named_materialized_query_applies_masks_to_roots_and_links(platform):
+    wid = seed_workspace(platform)
+    platform.workspaces.add_member(wid, "bob", "viewer", actor="admin")
+    app = platform.applications.create(wid, "admin", "受控查询")
+    platform.applications.add_query(
+        wid, app["id"], "admin", "vehicles", "Vehicle",
+        expand=[{"relation": "passes", "direction": "out"}])
+    document = _viewer_document()
+    for rule in document["actionPolicies"]:
+        if rule["action"] == "object.read":
+            rule["fieldMasks"] = [{"field": name, "mask": "strip"} for name in ("plate", "name")]
+    _publish(platform, wid, document, approver="approver")
+    result = platform.applications.run_query(wid, app["id"], "bob", "vehicles")
+    assert result["objects"] and result["expand"][0]["objects"]
+    assert all("plate" not in obj["properties"] for obj in result["objects"])
+    assert all("name" not in link["object"]["properties"] for link in result["expand"][0]["objects"])

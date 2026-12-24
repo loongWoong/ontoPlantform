@@ -9,6 +9,7 @@ from ..domain.capability.model import (
     CapabilityInput,
     Implementation,
     validate_capability,
+    validate_invocation_inputs,
 )
 from ..domain.governance.model import transition
 from ..domain.ontology.model import Ontology
@@ -53,6 +54,81 @@ def _function_conflict(ctx: ApplicationContext, workspace_id: str,
     return None
 
 
+def _parse_inputs(items) -> list[CapabilityInput]:
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        raise ValidationError("capability inputs must be a list")
+    try:
+        return [CapabilityInput.from_dict(item) for item in items]
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ValidationError(f"invalid capability input: {exc}") from None
+
+
+def _invocation_rejection(ctx: ApplicationContext, workspace_id: str,
+                          capability: dict, target: str | None,
+                          args: dict) -> str | None:
+    """Return a deterministic failure before touching the world."""
+    from ..domain.values import ObjectRef
+
+    parsed_capability = Capability.from_dict(capability)
+    problems = validate_invocation_inputs(parsed_capability, args)
+    if target is not None:
+        try:
+            ref = ObjectRef.parse(target)
+        except ValidationError as exc:
+            problems.append(str(exc))
+        else:
+            if ref.type != parsed_capability.target_type:
+                problems.append(
+                    f"target must be {parsed_capability.target_type}/<id>, got {ref}")
+            else:
+                try:
+                    found = ctx.gateway_for(workspace_id).get_object(str(ref))
+                except Exception:
+                    found = None
+                if found is None:
+                    return f"ObjectNotFound: target {ref}"
+    if not problems:
+        gateway = ctx.gateway_for(workspace_id)
+        for item in parsed_capability.inputs:
+            value = args.get(item.name)
+            if item.type != "object_ref" or value in (None, ""):
+                continue
+            try:
+                ref = ObjectRef.parse(value)
+                found = gateway.get_object(str(ref))
+            except Exception:
+                found = None
+            if found is None:
+                problems.append(
+                    f"{item.name} references missing object {value}")
+    if problems:
+        return "InvalidArgument: " + "; ".join(problems)
+    return None
+
+
+_OPTIONAL_DEFAULTS = {
+    "string": "", "number": 0, "integer": 0, "boolean": False,
+    "date": "", "object_ref": "",
+}
+
+
+def _complete_optional_inputs(capability: Capability, args: dict) -> dict:
+    """Fill kernel-required shape for optional inputs after validation.
+
+    The kernel has no optional-argument concept, so an omitted optional input
+    gets the type's neutral value before the kernel call. The ledger and audit
+    continue to record the caller's original argument fingerprint.
+    """
+    completed = dict(args)
+    for item in capability.inputs:
+        if item.required or completed.get(item.name) not in (None, ""):
+            continue
+        completed[item.name] = _OPTIONAL_DEFAULTS.get(item.type)
+    return completed
+
+
 class CreateCapability:
     def __init__(self, ctx: ApplicationContext) -> None:
         self._ctx = ctx
@@ -68,6 +144,7 @@ class CreateCapability:
         inputs: list[dict] | None = None,
         implementation: dict | None = None,
         contract: dict | None = None,
+        risk: str = "normal",
     ) -> dict:
         self._ctx.require(actor, workspace_id, "editor")
         capability = Capability(
@@ -77,17 +154,19 @@ class CreateCapability:
             name=name,
             target_type=target_type,
             description=description,
-            inputs=[CapabilityInput.from_dict(i) for i in (inputs or [])],
+            inputs=_parse_inputs(inputs),
             implementation=Implementation.from_dict(implementation or {"kind": "python"}),
             contract=dict(contract or {}),
+            risk=str(risk or "normal"),
             created_at=self._ctx.clock(),
             updated_at=self._ctx.clock(),
         )
-        problems = validate_capability(capability)
+        ontology = _active_ontology(self._ctx, workspace_id)
+        types = set((ontology or {}).get("objects") or {}) if ontology else None
+        problems = validate_capability(capability, types)
         if problems:
             raise ValidationError("capability validation failed: " + "; ".join(problems))
         # the target object type must exist in the ontology being edited
-        ontology = _active_ontology(self._ctx, workspace_id)
         if ontology is None or target_type not in (ontology.get("objects") or {}):
             raise ValidationError(
                 f"target object type {target_type!r} is not defined in the ontology"
@@ -117,7 +196,8 @@ class UpdateCapability:
                  description: str | None = None,
                  inputs: list[dict] | None = None,
                  implementation: dict | None = None,
-                 contract: dict | None = None) -> dict:
+                 contract: dict | None = None,
+                 risk: str | None = None) -> dict:
         self._ctx.require(actor, workspace_id, "editor")
         data = self._ctx.must_get("capability", workspace_id, capability_id)
         if data.get("lifecycle") != "draft":
@@ -127,10 +207,10 @@ class UpdateCapability:
                 "delete it instead")
         if key is None and name is None and target_type is None \
                 and description is None and inputs is None \
-                and implementation is None and contract is None:
+                and implementation is None and contract is None and risk is None:
             raise ValidationError(
                 "nothing to update: provide at least one of key, name, "
-                "target_type, description, inputs, implementation or contract")
+                "target_type, description, inputs, implementation, contract or risk")
         capability = Capability.from_dict(data)
         if key is not None:
             capability.key = str(key).strip()
@@ -144,14 +224,7 @@ class UpdateCapability:
         if description is not None:
             capability.description = str(description)
         if inputs is not None:
-            if not isinstance(inputs, list):
-                raise ValidationError("capability inputs must be a list")
-            try:
-                capability.inputs = [
-                    CapabilityInput.from_dict(item) for item in inputs]
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ValidationError(
-                    f"invalid capability input: {exc}") from exc
+            capability.inputs = _parse_inputs(inputs)
         if implementation is not None:
             if not isinstance(implementation, dict):
                 raise ValidationError(
@@ -161,11 +234,14 @@ class UpdateCapability:
             if not isinstance(contract, dict):
                 raise ValidationError("capability contract must be a JSON object")
             capability.contract = dict(contract)
-        problems = validate_capability(capability)
+        if risk is not None:
+            capability.risk = str(risk)
+        ontology = _active_ontology(self._ctx, workspace_id)
+        types = set((ontology or {}).get("objects") or {}) if ontology else None
+        problems = validate_capability(capability, types)
         if problems:
             raise ValidationError(
                 "capability validation failed: " + "; ".join(problems))
-        ontology = _active_ontology(self._ctx, workspace_id)
         if ontology is None or capability.target_type not in (
                 ontology.get("objects") or {}):
             raise ValidationError(
@@ -232,6 +308,7 @@ class CloneCapability:
             implementation=Implementation.from_dict(
                 source.implementation.to_dict()),
             contract=dict(source.contract),
+            risk=source.risk,
             created_at=self._ctx.clock(),
             updated_at=self._ctx.clock(),
         )
@@ -257,7 +334,9 @@ class PublishCapability:
         data = self._ctx.must_get("capability", workspace_id, capability_id)
         capability = Capability.from_dict(data)
 
-        problems = validate_capability(capability)
+        ontology = _active_ontology(self._ctx, workspace_id)
+        types = set((ontology or {}).get("objects") or {}) if ontology else None
+        problems = validate_capability(capability, types)
         if problems:
             raise ValidationError("capability validation failed: " + "; ".join(problems))
 
@@ -560,6 +639,27 @@ class InvokeCapability:
     def _execute(self, workspace_id: str, actor: str, function: str,
                  target: str | None, args: dict) -> dict:
         from .verifier import CapabilityVerifier
+        from .verifier import find_capability
+
+        capability = find_capability(self._ctx, workspace_id, function)
+        if capability is not None:
+            rejection = _invocation_rejection(
+                self._ctx, workspace_id, capability, target, args)
+            if rejection:
+                return {
+                    "execution_id": "",
+                    "output": None,
+                    "changes": [],
+                    "error": rejection,
+                    "ok": False,
+                    "status": "failed",
+                    "retryable": False,
+                    "contract_failed": False,
+                    "verification": {"input": {"ok": False, "problems": [
+                        rejection]}},
+                }
+            args = _complete_optional_inputs(
+                Capability.from_dict(capability), args)
 
         verifier = CapabilityVerifier(self._ctx)
         pre = verifier.check_preconditions(workspace_id, function, target, args)

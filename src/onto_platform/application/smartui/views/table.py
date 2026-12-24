@@ -67,13 +67,14 @@ def table_request(blueprint: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def relative_cutoff(target: str) -> datetime | None:
-    match = re.fullmatch(r"^-(\d+)\s*([dhwm])$", str(target or "").strip(),
+    match = re.fullmatch(r"^-(\d+)\s*([sdhwm])$", str(target or "").strip(),
                          re.IGNORECASE)
     if not match:
         return None
     amount = int(match.group(1))
     unit = match.group(2).lower()
-    seconds = {"h": 3600, "d": 86400, "w": 7 * 86400, "m": 30 * 86400}[unit]
+    seconds = {"s": 1, "h": 3600, "d": 86400,
+               "w": 7 * 86400, "m": 30 * 86400}[unit]
     return datetime.now(timezone.utc) - timedelta(seconds=amount * seconds)
 
 
@@ -91,6 +92,10 @@ def as_datetime(value: Any) -> datetime | None:
 
 
 def table_match(value: Any, op: str, target: Any) -> bool:
+    # A missing value is not evidence for a comparison filter: otherwise
+    # amount < 40 would accidentally include null-amount rows via string order.
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return False
     text = "" if value is None else str(value)
     if op in {"gt", "gte", "lt", "lte"}:
         cutoff = relative_cutoff(str(target)) if isinstance(target, str) else None

@@ -8,6 +8,7 @@ from ..domain.application.model import Application, QuerySpec, View
 from ..domain.application.spec import ApplicationSpec, InteractionSpec
 from ..domain.governance.model import transition
 from ..errors import NotFoundError, ValidationError
+from .application_pages import validate_pages
 from .common import (
     ApplicationContext,
     active_ontology_row,
@@ -24,11 +25,13 @@ class CreateApplication:
     def __call__(self, workspace_id: str, actor: str, name: str,
                  description: str = "") -> dict:
         self._ctx.require(actor, workspace_id, "editor")
+        app_id = self._ctx.id_factory()
         app = Application(
-            id=self._ctx.id_factory(),
+            id=app_id,
             workspace_id=workspace_id,
             name=name,
             description=description,
+            lineage_id=app_id,
             created_at=self._ctx.clock(),
             updated_at=self._ctx.clock(),
         )
@@ -353,6 +356,7 @@ class CloneApplication(_AppMixin):
             workspace_id=workspace_id,
             name=new_name,
             description=source.description,
+            lineage_id=source.lineage_id or source.id,
             views={key: View.from_dict(view.to_dict())
                    for key, view in source.views.items()},
             queries={key: QuerySpec.from_dict(query.to_dict())
@@ -365,6 +369,7 @@ class CloneApplication(_AppMixin):
             interactions=copy.deepcopy(source.interactions),
             objective=dict(source.objective),
             ui_artifact=copy.deepcopy(source.ui_artifact),
+            pages=copy.deepcopy(source.pages),
             lifecycle="draft",
             created_at=now,
             updated_at=now,
@@ -604,6 +609,12 @@ class PublishApplication(_AppMixin):
                     problems.append(
                         f"{where}: expand direction {direction!r} must be "
                         "'out' or 'in'")
+        if app.pages:
+            try:
+                validate_pages(self._ctx, workspace_id, app, app.pages,
+                               ontology=ontology)
+            except ValidationError as exc:
+                problems.append(f"pages: {exc}")
         capabilities = {
             row["id"]: row
             for row in self._ctx.repo.list("capability", workspace_id)
@@ -678,6 +689,18 @@ class PublishApplication(_AppMixin):
         app.lifecycle = transition(app.lifecycle, "publish")
         app.updated_at = self._ctx.clock()
         self._ctx.save("application", app.to_dict())
+        lineage = app.lineage_id or app.id
+        rows = [row for row in self._ctx.repo.list(
+            "application_version", workspace_id)
+            if (row.get("lineage_id") or row.get("application_id")) == lineage]
+        number = max([int(row.get("version") or 0) for row in rows] or [0]) + 1
+        self._ctx.save("application_version", {
+            "id": self._ctx.id_factory(), "workspace_id": workspace_id,
+            "application_id": app.id, "version": number,
+            "lineage_id": lineage,
+            "created_at": self._ctx.clock(), "actor": actor,
+            "note": "publish", "snapshot": copy.deepcopy(app.to_dict()),
+        })
         self._ctx.audit_event(actor, workspace_id, "application.publish", app.id,
                               {"name": app.name})
         return app.to_dict()
@@ -690,7 +713,8 @@ class RunAppQuery(_AppMixin):
         self._ctx = ctx
 
     def __call__(self, workspace_id: str, app_id: str, actor: str, alias: str,
-                 params=None, cursor=None, explain=False, *, agent=False) -> dict:
+                 params=None, cursor=None, explain=False, *, agent=False,
+                 expected_revision=None) -> dict:
         self._ctx.require(actor, workspace_id, "viewer")
         app = self._load(self._ctx, workspace_id, app_id)
         query = app.queries.get(alias)
@@ -699,11 +723,18 @@ class RunAppQuery(_AppMixin):
         from .semantic_query import ReadPlans
         external = ReadPlans(self._ctx).run(
             workspace_id, app_id, actor, query, {} if params is None else params,
-            cursor, explain, agent)
+            cursor, explain, agent, expected_revision)
         if external is not None:
             return external
         gateway = self._ctx.gateway_for(workspace_id)
-        objects = gateway.find_objects(query.object_type, query.filters)
+        def authorized(rows, object_type):
+            security = self._ctx.security
+            if security is None:
+                return rows
+            return security.filter_objects(workspace_id, actor, rows, resource_type=object_type)
+
+        objects = authorized(gateway.find_objects(query.object_type, query.filters),
+                             query.object_type)
         expansions = []
         for spec in query.expand:
             relation = spec.get("relation", "")
@@ -714,7 +745,8 @@ class RunAppQuery(_AppMixin):
                 for edge in gateway.related(ref, relation, direction):
                     target = gateway.get_object(edge)
                     if target:
-                        related.append({"from": ref, "object": target})
+                        for visible in authorized([target], target["type"]):
+                            related.append({"from": ref, "object": visible})
             expansions.append({"relation": relation, "direction": direction,
                                "objects": related})
         return {"query": alias, "objects": objects, "expand": expansions}
