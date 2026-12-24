@@ -721,3 +721,23 @@ python3 tests/manual/plan_probe.py
 - 后端全量 **1455 passed, 4 skipped**；前端 **15 文件 115 项通过**；生产构建成功；`plan_probe.py` 浏览器回归通过；`git diff --check` 通过。
 
 剩余差距：页面编排目前是 JSON 编辑（没有拖拽画布或逐字段页面表单）；页面组件只支持既有 `view`，不直接编排任意 React 组件；query-bound view 不支持再叠页面 filters；链接只能从源页参数复制并立即预览，不能写回目标控件；预览每次完整读取最多 500 条并按 limit 截断，没有跨页 cursor/服务端分页；`lineage_id` 以旧行 id 回退，所以历史发布前的老数据不会自动补回 lineage；回滚是生成新草稿再发布，不是直接切换已发布指针；用户身份验收基于当前启用策略，策略变化后的既有页面没有额外缓存。
+
+## 34. 2026-12-24 增量实施记录（MCP v1 + AI 交互 skill）
+
+此节是 36 项 checklist 之外的后续目标，不改变 36/36 的原有完成度。
+
+| 实现 | 结果 |
+|---|---|
+| [mcp.py](src/onto_platform/interfaces/mcp.py) | 连接绑定 workspace + actor（必须显式或 env，无隐式 admin）；默认只读，`--enable-write` 才注册 `capability_invoke`/`agent_run`；24 个只读工具（含 5 个 legacy alias）覆盖发现、统一对象查询、关系/历史、规则/证据/诊断/血缘、应用查询/页面、指标、能力合同。`objects_query`/legacy find 走 `UnifiedObjectQuery`；get/related 逐对象执行 `security.filter_objects`；写工具要求 `idempotency_key`，用平台 `execution_id` 与状态。 |
+| 统一协议 | 所有工具返回 `CallToolResult.structuredContent={ok,data,evidence,page,warnings,error}`；失败 `isError=true`，错误码来自 `errors.classify`；写结果 `status=unknown` → `execution_unknown`，不自动重试。 |
+| Resources / Prompts | `onto://workspace`、`/ontology`、`/ontology/{object_type}`、`/applications`、`/capabilities`；`investigate_object`、`suggest_actions`、`compare_metric`、`explain_failure`（只提议方法，不授权写入）。 |
+| Skill | [SKILL.md](skills/onto-platform/SKILL.md) 与 3 个 reference 更新为已实现工具名、参数、错误码与使用边界；明确读前发现、无证据不结论、写前确认+幂等+复验。 |
+| 依赖 | `mcp>=1.0,<2`（2.x 更改 FastMCP API/skip 契约）；dev extra 也包含 mcp。`tests/test_mcp.py` 不再因缺包跳过。 |
+
+### 验证
+
+- `tests/test_mcp.py` **12 项通过**：默认只读与写工具隐藏、schema 无 actor/workspace_id、bob/viewer 字段掩码及 legacy alias 安全、viewer 写被拒且状态不变、能力合同/幂等重放、规则证据/推荐、诊断/血缘、应用查询/页面、指标、Resources/Prompts、无模型指导、配置模型运行、真实官方 MCP SDK stdio 握手（initialize → list_tools 24 → platform_describe）。
+- `tests/test_mcp_skill_contract.py` **2 项通过**：skill frontmatter/相对链接合法、所有已实现工具名均被引用、不再有旧 `execution_record_id`/未加固文案。
+- 全量：后端 **1469 passed, 3 skipped**（均为缺 `rdflib` 的跳过项）；前端 115 passed；`pip check` 无依赖冲突；`git diff --check` 通过。
+
+剩余差距：Streamable HTTP 传输与多 workspace 显式切换不在 v1；未对真实远程源做 MCP 超时/取消演练（只用平台错误分类与测试桩）；skill 以仓库目录交付，未安装到某个 DSH profile 的 skills 发现路径。

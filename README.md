@@ -331,10 +331,13 @@ AI 描述 → context pack → LLM proposal
 
 ```bash
 python -m pip install "onto-platform[mcp]"
-onto-mcp --db .onto/platform.db --workspace <wid>   # stdio JSON-RPC
+onto-mcp --db .onto/platform.db --workspace <wid> --actor <actor>   # stdio；默认只读
+onto-mcp --db .onto/platform.db --workspace <wid> --actor <actor> --enable-write
 ```
 
-暴露 `workspace_describe / workspace_find / workspace_get / workspace_related / workspace_ask / capability_invoke / agent_run` 七个工具——MCP 只翻译协议，逻辑全部留在用例层（§40）。
+工作空间与 actor 绑定在连接上，不是工具参数。默认暴露只读能力（平台/本体描述、统一对象查询、关系、历史、规则证据/推荐、诊断、血缘、应用查询/页面、指标、能力合同等）；`--enable-write` 才注册 `capability_invoke`（必须带 `idempotency_key`）与 `agent_run`，且仍受 editor 角色、能力前置条件和审计约束。旧 `workspace_*` 工具作为兼容别名保留，读取统一走当前 actor 的权限与字段脱敏。工具返回统一的 `ok/data/evidence/page/error` 信封；MCP 只翻译协议，逻辑全部留在用例层（§40）。
+
+面向 AI 的 MCP 能力面与身份/授权/幂等/证据设计见 [OntoPlatform MCP 能力设计](docs/mcp-platform-design.md)；配套的交互说明与 reference 在 [OntoPlatform interaction skill](skills/onto-platform/SKILL.md)。
 
 ### 标准格式插件（P0：RDF/OWL + SKOS 导出）
 

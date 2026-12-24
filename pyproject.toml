@@ -16,7 +16,7 @@ dependencies = []
 [project.optional-dependencies]
 external = ["PyMySQL>=1.1", "trino>=0.330"]
 kernel = ["ontology-runtime>=0.1.1"]
-mcp = ["mcp>=1.0"]
+mcp = ["mcp>=1.0,<2"]
 # Official interop plugins: only needed to *verify* exported artifacts
 # (round-trip parse, SHACL validation) and to install the P1/P2 adapters.
 # The platform core keeps ``dependencies = []``; nothing here is imported by
@@ -27,6 +27,8 @@ dev = [
     "ontology-runtime>=0.1.1",
     # W0 test guard rails (optional, not runtime dependencies)
     "pytest-timeout>=2.3",
+    # MCP adapter tests must run in the dev lane, not silently skip.
+    "mcp>=1.0,<2",
     # the CI coverage gate runs ``pytest --cov``; keep it in the dev extra
     # so a fresh ``pip install -e .[dev]`` can execute the gate
     "pytest-cov>=5",
