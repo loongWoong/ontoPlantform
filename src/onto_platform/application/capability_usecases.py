@@ -13,7 +13,7 @@ from ..domain.capability.model import (
 )
 from ..domain.governance.model import transition
 from ..domain.ontology.model import Ontology
-from ..errors import ExecutionInProgressError, ValidationError
+from ..errors import ConcurrencyConflictError, ExecutionInProgressError, ValidationError
 from .common import ApplicationContext
 from .execution_ledger import (
     CLAIMED,
@@ -22,6 +22,7 @@ from .execution_ledger import (
     UNKNOWN,
     ExecutionLedger,
 )
+from .execution_inspection import decorate_invocation_result
 from .execution_runner import ExecutionRunner
 
 
@@ -115,17 +116,21 @@ _OPTIONAL_DEFAULTS = {
 
 
 def _complete_optional_inputs(capability: Capability, args: dict) -> dict:
-    """Fill kernel-required shape for optional inputs after validation.
+    """Fill declared defaults and the kernel-required shape after validation.
 
     The kernel has no optional-argument concept, so an omitted optional input
-    gets the type's neutral value before the kernel call. The ledger and audit
-    continue to record the caller's original argument fingerprint.
+    gets its declared default, or the type's neutral value before the kernel
+    call.  The ledger and audit continue to record the caller's original
+    argument fingerprint; this completion is deterministic and local.
     """
     completed = dict(args)
     for item in capability.inputs:
-        if item.required or completed.get(item.name) not in (None, ""):
+        if completed.get(item.name) not in (None, ""):
             continue
-        completed[item.name] = _OPTIONAL_DEFAULTS.get(item.type)
+        if item.default is not None:
+            completed[item.name] = item.default
+        elif not item.required:
+            completed[item.name] = _OPTIONAL_DEFAULTS.get(item.type)
     return completed
 
 
@@ -539,10 +544,21 @@ class InvokeCapability:
     def __call__(self, workspace_id: str, actor: str, function: str,
                  target: str | None = None, args: dict | None = None,
                  idempotency_key: str | None = None,
-                 timeout_seconds: float | None = None) -> dict:
+                 timeout_seconds: float | None = None,
+                 expected_version: str | None = None) -> dict:
         # invoking a capability can change semantic state (bounded writes),
         # so it is an editor action; viewers only read
         self._ctx.require(actor, workspace_id, "editor")
+        if expected_version is not None:
+            from .verifier import find_capability
+            from .capability_validation import capability_resource_version
+            current_row = find_capability(self._ctx, workspace_id, function)
+            if current_row is not None:
+                current = capability_resource_version(current_row)
+                if str(expected_version) != current:
+                    raise ConcurrencyConflictError(
+                        "capability definition changed: "
+                        f"expected {expected_version}, current {current}")
         self._ctx.rate_limiter.check(workspace_id)
         key = (idempotency_key or "").strip() or None
         claim = self._ledger.claim(workspace_id, actor, function, target,
@@ -562,16 +578,18 @@ class InvokeCapability:
                 "execution_record_id": claim.record.get("id"),
                 "resolution": claim.record.get("resolution"),
             })
-            return prior
+            return decorate_invocation_result(workspace_id, prior)
         if claim.kind == REPLAY:
             replay = dict(claim.record.get("result") or {})
             replay.setdefault("retryable", replay.get("status") == "unknown")
             replay.setdefault("contract_failed", False)
             replay["idempotent_replay"] = True
             replay["execution_record_id"] = claim.record.get("id")
-            return replay
-        return self._run_claim(workspace_id, actor, function, target,
-                               args or {}, key, timeout_seconds, claim.record)
+            return decorate_invocation_result(workspace_id, replay)
+        return decorate_invocation_result(
+            workspace_id,
+            self._run_claim(workspace_id, actor, function, target,
+                            args or {}, key, timeout_seconds, claim.record))
 
     def _run_claim(self, workspace_id: str, actor: str, function: str,
                    target: str | None, args: dict, key: str | None,
@@ -586,6 +604,8 @@ class InvokeCapability:
                     payload = self._execute(workspace_id, actor, function,
                                             target, args)
                 execution_id = payload.get("execution_id") or record["execution_id"]
+                if not payload.get("execution_id"):
+                    payload["execution_id"] = execution_id
                 verification = payload.get("verification") or {}
                 self._ledger.finalize(
                     record, payload, status=payload["status"],

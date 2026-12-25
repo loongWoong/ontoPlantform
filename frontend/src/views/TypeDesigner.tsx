@@ -47,7 +47,7 @@ export function TypeDesigner({wid,name="",spec,names,onSaved,onClose}:{
     }catch(e){setError((e as Error).message);}
   },[wid,code,desc,category,rows,machine,edges,raw,spec,names,onSaved]);
   return <Drawer wide title={spec?"编辑对象 · "+name:"新建对象"} sub="保存至草稿，发布后生效" onClose={onClose}
-    footer={<>{error&&<ErrorNote text={error}/>}<Btn busy={running} onClick={()=>void run()}>保存对象</Btn><Btn variant="subtle" onClick={onClose}>取消</Btn></>}>
+    footer={<>{error&&<ErrorNote text={error}/>}<Btn busy={running} data-capability="ontologies.upsert_object" onClick={()=>void run()}>保存对象</Btn><Btn variant="subtle" onClick={onClose}>取消</Btn></>}>
     <div className="designer">
       <div className="flow-grid">
         <Field label="对象标识"><TextInput disabled={!!spec} placeholder="Vehicle" value={code} onChange={e=>setCode(e.target.value)}/></Field>

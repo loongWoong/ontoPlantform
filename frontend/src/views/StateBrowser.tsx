@@ -218,7 +218,7 @@ export function StateView() {
                   </Field>
                 </div>
                 <div className="searchbar-go">
-                  <Btn type="submit"><MagnifyingGlass size={14} /> 查询</Btn>
+                  <Btn type="submit" data-capability="objects_query"><MagnifyingGlass size={14} /> 查询</Btn>
                   <Btn type="button" variant="subtle" onClick={() => { setFilters([]); setQuery({ type, filters: {} }); }}>看全部</Btn>
                 </div>
               </form>

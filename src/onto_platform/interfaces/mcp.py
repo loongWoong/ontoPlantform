@@ -40,10 +40,14 @@ _WRITE_TOOLS = ("platform_manage", "capability_invoke", "agent_run")
 # where they are safe).
 _ADMIN_DOMAINS = (
     "workspaces", "ontologies", "data", "capabilities", "applications",
+    "capability_catalog",
     "rules", "business_metrics", "business_events", "releases", "state",
     "objectives", "workflow", "standards", "eval_sets", "digital_twin",
+    "twin", "twin_replay", "metric", "metric_analytics", "query_refine",
     "security", "organization", "llm_config", "exports", "webhooks", "event_schemas",
-    "event_bridges", "async_tasks", "plugin_sandbox",
+    "event_bridges", "async_tasks", "plugin_sandbox", "executions", "tasks", "task_runs",
+    "task_templates", "models", "profile", "binding", "schema", "ontology_edit",
+    "relation", "mapping", "release", "objects", "rule", "rule_evaluation",
 )
 _BLOCKED_ADMIN_ACTIONS = {
     # Dedicated tools add stricter gates (write intent + idempotency).
@@ -73,6 +77,7 @@ _READ_ACTION_PREFIXES = (
     "overview", "detail", "report", "trace_matrix", "publish_check",
     "summary", "status", "find", "filter_objects", "query_objects",
     "dry_run", "validate_blueprint", "snapshot", "tree", "attributes_for",
+    "validate", "inspect",
 )
 
 _HINTS = {
@@ -835,14 +840,16 @@ def build_server(platform: Platform | None = None, workspace_id: str = "",
         @_safe
         def capability_invoke(function: str, target: str | None = None,
                               args: dict | None = None,
-                              idempotency_key: str = "") -> Any:
+                              idempotency_key: str = "",
+                              expected_version: str | None = None) -> Any:
             """Invoke a published capability; requires an explicit user confirmation and idempotency key."""
             if not idempotency_key.strip():
                 raise ValidationError(
                     "capability_invoke requires a non-empty idempotency_key")
             result = platform.capabilities.invoke(
                 _wid(), actor, function, target=target, args=dict(args or {}),
-                idempotency_key=idempotency_key.strip())
+                idempotency_key=idempotency_key.strip(),
+                expected_version=expected_version)
             if result.get("ok") is True:
                 return _ok(result, evidence={
                     "execution_id": result.get("execution_id")})

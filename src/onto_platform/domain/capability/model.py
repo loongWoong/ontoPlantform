@@ -89,18 +89,37 @@ class CapabilityInput:
     maximum: object | None = None
     #: Optional referenced object type for an object_ref input.
     object_type: str | None = None
+    #: Human-facing unit used by the generated form/preview (e.g. 元, 分/公里).
+    unit: str = ""
+    #: Optional server-side default.  It is applied only when the caller did
+    #: not supply a non-empty value; the source is surfaced in preview.
+    default: object = None
+    default_source: str = ""
+    #: Other input names that cannot be supplied together with this one.
+    mutually_exclusive: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "name": self.name, "type": self.type,
             "description": self.description, "required": self.required,
             "enum": list(self.enum) if isinstance(self.enum, list) else self.enum,
             "minimum": self.minimum, "maximum": self.maximum,
             "object_type": self.object_type,
         }
+        # Keep the original wire shape byte-for-byte for old inputs.  New
+        # metadata is additive and appears only when it was declared.
+        if self.unit:
+            data["unit"] = self.unit
+        if self.default is not None or self.default_source:
+            data["default"] = self.default
+            data["default_source"] = self.default_source or "capability_input"
+        if self.mutually_exclusive:
+            data["mutually_exclusive"] = list(self.mutually_exclusive)
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "CapabilityInput":
+        default = data.get("default")
         return cls(
             name=data["name"], type=data.get("type", "string"),
             description=data.get("description", ""),
@@ -109,6 +128,13 @@ class CapabilityInput:
             minimum=data.get("minimum"),
             maximum=data.get("maximum"),
             object_type=data.get("object_type"),
+            unit=str(data.get("unit") or ""),
+            default=default,
+            default_source=str(
+                data.get("default_source")
+                or ("capability_input" if default is not None else "")
+            ),
+            mutually_exclusive=list(data.get("mutually_exclusive") or []),
         )
 
 
@@ -361,6 +387,50 @@ def validate_capability_inputs(inputs: list[CapabilityInput]) -> list[str]:
             problems.append(f"{where}: object_type must be a string")
         if item.object_type and item.type != "object_ref":
             problems.append(f"{where}: object_type is only valid for object_ref")
+        if not isinstance(item.unit, str):
+            problems.append(f"{where}: unit must be a string")
+        if not isinstance(item.default_source, str):
+            problems.append(f"{where}: default_source must be a string")
+        if item.default is not None:
+            if not _matches_input_type(item.default, item.type):
+                problems.append(
+                    f"{where}: default must match type {item.type}")
+            elif item.enum is not None and item.default not in item.enum:
+                problems.append(f"{where}: default must be one of {item.enum}")
+            elif item.type in ("number", "integer"):
+                if item.minimum is not None and item.default < item.minimum:
+                    problems.append(
+                        f"{where}: default must be >= {item.minimum}")
+                if item.maximum is not None and item.default > item.maximum:
+                    problems.append(
+                        f"{where}: default must be <= {item.maximum}")
+            elif item.type == "date":
+                if item.minimum is not None and item.default < item.minimum:
+                    problems.append(
+                        f"{where}: default must be on or after {item.minimum}")
+                if item.maximum is not None and item.default > item.maximum:
+                    problems.append(
+                        f"{where}: default must be on or before {item.maximum}")
+        if not isinstance(item.mutually_exclusive, list) \
+                or any(not isinstance(other, str) or not other.strip()
+                       for other in item.mutually_exclusive):
+            problems.append(
+                f"{where}: mutually_exclusive must be a list of input names")
+        elif item.name in item.mutually_exclusive:
+            problems.append(
+                f"{where}: mutually_exclusive must not include itself")
+    # References are checked after all names are known, so declaration order
+    # never changes the verdict.
+    known = {item.name for item in inputs if isinstance(item, CapabilityInput)}
+    for item in inputs:
+        if not isinstance(item, CapabilityInput) \
+                or not isinstance(item.mutually_exclusive, list):
+            continue
+        for other in item.mutually_exclusive:
+            if isinstance(other, str) and other and other not in known:
+                problems.append(
+                    f"input {item.name!r}: mutually_exclusive references "
+                    f"unknown input {other!r}")
     return problems
 
 
@@ -381,7 +451,9 @@ def validate_invocation_inputs(capability: Capability,
         value = args.get(item.name)
         missing = item.name not in args or value is None or value == ""
         if missing:
-            if item.required:
+            # A declared default (or the schema's optional neutral value filled
+            # later by the caller) satisfies a missing input.
+            if item.required and item.default is None:
                 problems.append(f"{item.name} is required")
             continue
         if not _matches_input_type(value, item.type):
@@ -404,6 +476,23 @@ def validate_invocation_inputs(capability: Capability,
                 problems.append(f"{item.name} must be on or after {item.minimum}")
             if item.maximum is not None and value > item.maximum:
                 problems.append(f"{item.name} must be on or before {item.maximum}")
+    # A field may declare the group on either side; report each conflicting
+    # pair once, deterministically, rather than once per declaration.
+    pairs: set[tuple[str, str]] = set()
+    for item in capability.inputs:
+        if not isinstance(item.mutually_exclusive, list):
+            continue
+        for other in item.mutually_exclusive:
+            if not isinstance(other, str) or other == item.name:
+                continue
+            pair = tuple(sorted((item.name, other)))
+            if pair in pairs:
+                continue
+            if (item.name in args and args.get(item.name) not in (None, "")
+                    and other in args and args.get(other) not in (None, "")):
+                problems.append(
+                    f"{item.name} and {other} are mutually exclusive")
+                pairs.add(pair)
     return problems
 
 

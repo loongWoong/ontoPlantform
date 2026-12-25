@@ -58,6 +58,29 @@ from .application.capability_usecases import (
     PublishCapability,
     UpdateCapability,
 )
+from .application.capability_validation import ValidateCapability
+from .application.capability_catalog import CapabilityCatalog
+from .application.capability_inventory import CapabilityInventory
+from .application.industry_fixtures import IndustryFixtures
+from .application.execution_inspection import ExecutionInspection
+from .application.security.policy_check import PolicyCheck
+from .application.security.approval import ApprovalService
+from .application.context_service import ContextService
+from .application.release_gate import ReleaseGate
+from .application.channel_usecases import ChannelInvocation
+from .application.task_handoff import TaskHandoffService
+from .application.task_workflow import TaskWorkflowService
+from .application.task_templates import TaskTemplateLibrary
+from .application.capability_recommendation import CapabilityRecommendationService
+from .application.model_router import ModelRouter
+from .application.source_discovery import SourceDiscovery
+from .application.data_profile import DataProfile
+from .application.binding_preview import BindingPreview
+from .application.schema_drift import SchemaDrift
+from .application.ontology_edit import OntologyEdit
+from .application.ontology_relations import OntologyRelations
+from .application.ontology_mapping import OntologyMapping
+from .application.ontology_release import OntologyRelease
 from .application.common import ApplicationContext
 from .application.data_usecases import (
     ConnectDataSource,
@@ -146,6 +169,11 @@ from .application.smartui.host import PluginHost
 from .application.smartui.sandbox import SandboxUseCases
 from .application.state_usecases import StateUseCases
 from .application.unified_objects import UnifiedObjectQuery
+from .application.object_sets import ObjectSetService
+from .application.twin_replay import TwinReplayService
+from .application.metric_analytics import MetricAnalytics
+from .application.query_refine import QueryRefineService
+from .application.rule_trace import RuleTraceService
 from .application.workflow_usecases import WorkflowUseCases
 from .application.verifier import (
     CapabilityVerifier,
@@ -162,6 +190,7 @@ from .application.workspace_usecases import (
     RemoveMember,
     ResetWorkspace,
 )
+from .application.workspace_navigation import OpenWorkspace
 from .infrastructure.persistence.file_code_store import FileCodeStore
 from .infrastructure.persistence.memory_repo import InMemoryAuditLog, InMemoryRepository
 from .infrastructure.persistence.scoped_repo import GovernedRepository
@@ -206,6 +235,8 @@ class Platform:
     ontologies: "OntologyUseCases"
     data: "DataUseCases"
     capabilities: "CapabilityUseCases"
+    #: versioned AI-native capability registry (next-ai M01.2)
+    capability_catalog: "CapabilityCatalog"
     applications: "ApplicationUseCases"
     #: P1 rules: declared business constraints, validated against the active
     #: ontology revision and evaluated against workspace runtime objects
@@ -278,6 +309,80 @@ class Platform:
     tenants: "TenantService | None" = None
     mfa: "MFAService | None" = None
     break_glass: "BreakGlassService | None" = None
+    #: source-level AI-native capability inventory / coverage diff (M01.1)
+    capability_inventory: "CapabilityInventory | None" = None
+    #: frozen cross-industry evaluation fixtures (next-ai M10.1)
+    fixtures: "IndustryFixtures | None" = None
+    #: read-only execution receipt inspection (next-ai M01.4)
+    executions: "ExecutionInspection | None" = None
+    #: unified policy checks / effective authorization view (next-ai M09.1)
+    policy: "PolicyCheck | None" = None
+    #: explicit R0–R5 approvals and one-shot decisions (next-ai M09.2)
+    approvals: "ApprovalService | None" = None
+    approval: "ApprovalService | None" = None
+    #: task-scoped interaction context / disambiguation (next-ai M02.2)
+    contexts: "ContextService | None" = None
+    context: "ContextService | None" = None
+    #: M10.4 release gate checks over frozen samples and collected reports
+    gate: "ReleaseGate | None" = None
+    #: singular alias for workspace.open(...) (next-ai M02.1)
+    workspace: "WorkspaceUseCases | None" = None
+    #: unified semantic channel over existing reads/capability invocation (M03.1)
+    channel: "ChannelInvocation | None" = None
+    channels: "ChannelInvocation | None" = None
+    #: delegated task handoff grants / task references (M03.2)
+    tasks: "TaskHandoffService | None" = None
+    task: "TaskHandoffService | None" = None
+    #: durable DAG workflow tasks and checkpoints (M03.3)
+    task_workflow: "TaskWorkflowService | None" = None
+    task_runs: "TaskWorkflowService | None" = None
+    #: ten standard task templates and versioned plans (M03.4)
+    task_templates: "TaskTemplateLibrary | None" = None
+    #: contextual capability search and resumable form steps (M02.3)
+    capability_search: "CapabilityRecommendationService | None" = None
+    #: model registry and deterministic route/fallback (M02.4)
+    model: "ModelRouter | None" = None
+    models: "ModelRouter | None" = None
+    #: connection metadata/sample discovery snapshots (M04.1)
+    source_discovery: "SourceDiscovery | None" = None
+    source: "SourceDiscovery | None" = None
+    #: data profiling, key candidates and standard reports (M04.2)
+    profile: "DataProfile | None" = None
+    data_profile: "DataProfile | None" = None
+    #: bounded bound-query preview and projection freshness (M04.3)
+    binding: "BindingPreview | None" = None
+    binding_preview: "BindingPreview | None" = None
+    #: immutable source snapshots drift/breaking/affected refs (M04.4)
+    schema: "SchemaDrift | None" = None
+    schema_drift: "SchemaDrift | None" = None
+    #: suggestion-based ontology edit drafts (M05.1)
+    ontology_edit: "OntologyEdit | None" = None
+    ontology: "OntologyEdit | None" = None
+    #: relation definitions and explainable path selection (M05.2)
+    relation: "OntologyRelations | None" = None
+    relations: "OntologyRelations | None" = None
+    #: mapping validation and scoped external handoff (M05.3)
+    mapping: "OntologyMapping | None" = None
+    mappings: "OntologyMapping | None" = None
+    #: frozen ontology release candidates and approvals (M05.4)
+    release: "OntologyRelease | None" = None
+    ontology_release: "OntologyRelease | None" = None
+    #: typed object-set queries, stable cursors and dynamic/frozen sets (M06.1)
+    objects: "ObjectSetService | None" = None
+    object_sets: "ObjectSetService | None" = None
+    #: point-in-time twin replay and isolated simulations (M06.2)
+    twin: "DigitalTwinService | None" = None
+    twin_replay: "TwinReplayService | None" = None
+    #: versioned metric compute, goals and authorized drilldown (M06.3)
+    metric: "MetricAnalytics | None" = None
+    metric_analytics: "MetricAnalytics | None" = None
+    #: immutable query refinement, evidence and feedback (M06.4)
+    query: "QueryRefineService | None" = None
+    query_refine: "QueryRefineService | None" = None
+    queries: "QueryRefineService | None" = None
+    #: versioned rule explanation/trial/replay (M07.1)
+    rule: "RuleTraceService | None" = None
+    rule_evaluation: "RuleTraceService | None" = None
 
     def start_scheduler(self, poll_seconds: float = 1.0) -> Scheduler:
         if self.scheduler is None:
@@ -359,6 +464,7 @@ class WorkspaceUseCases:
         self.add_member = AddMember(ctx)
         self.remove_member = RemoveMember(ctx)
         self.list_members = ListMembers(ctx)
+        self.open = OpenWorkspace(ctx)
 
 
 class OntologyUseCases:
@@ -408,6 +514,7 @@ class CapabilityUseCases:
         self.delete = DeleteCapability(ctx, publisher)
         self.list = ListCapabilities(ctx)
         self.invoke = InvokeCapability(ctx)
+        self.validate = ValidateCapability(ctx)
 
 
 class ApplicationUseCases:
@@ -591,6 +698,7 @@ def build_platform(config: PlatformConfig | None = None) -> Platform:
         standards=StandardsUseCases(ctx),
         data=DataUseCases(ctx),
         capabilities=CapabilityUseCases(ctx, publisher),
+        capability_catalog=CapabilityCatalog(ctx),
         applications=ApplicationUseCases(ctx),
         rules=RuleUseCases(ctx),
         business_metrics=MetricUseCases(ctx),
@@ -618,6 +726,84 @@ def build_platform(config: PlatformConfig | None = None) -> Platform:
     platform.dispatcher.subscribe("todo.opened", _notification_handler(ctx))
     platform.dispatcher.subscribe("application.objective_breached",
                                   _notification_handler(ctx))
+    platform.capability_inventory = CapabilityInventory(ctx, platform)
+    platform.fixtures = IndustryFixtures(ctx, platform)
+    platform.executions = ExecutionInspection(ctx)
+    platform.policy = PolicyCheck(ctx, security_service)
+    platform.approvals = ApprovalService(ctx)
+    platform.approval = platform.approvals
+    platform.contexts = ContextService(ctx)
+    platform.context = platform.contexts
+    platform.gate = ReleaseGate(ctx)
+    platform.workspace = platform.workspaces
+    platform.channel = ChannelInvocation(ctx, platform)
+    platform.channels = platform.channel
+    platform.tasks = TaskHandoffService(ctx, platform)
+    platform.task = platform.tasks
+    platform.task_workflow = TaskWorkflowService(ctx, platform)
+    platform.task_runs = platform.task_workflow
+    platform.task_templates = TaskTemplateLibrary(ctx, platform)
+    platform.capability_search = CapabilityRecommendationService(ctx, platform)
+    platform.model = ModelRouter(ctx, platform)
+    platform.models = platform.model
+    platform.source_discovery = SourceDiscovery(ctx, platform)
+    platform.source = platform.source_discovery
+    platform.data.discover = platform.source_discovery.discover
+    platform.profile = DataProfile(ctx, platform)
+    platform.data_profile = platform.profile
+    platform.data.profile_check = platform.profile.check
+    platform.binding = BindingPreview(ctx, platform)
+    platform.binding_preview = platform.binding
+    platform.data.binding_preview = platform.binding.preview
+    platform.schema = SchemaDrift(ctx, platform)
+    platform.schema_drift = platform.schema
+    platform.data.schema_diff = platform.schema.diff
+    platform.objects = ObjectSetService(ctx, platform)
+    platform.object_sets = platform.objects
+    platform.ontology_edit = OntologyEdit(ctx, platform)
+    platform.ontology = platform.ontology_edit
+    platform.relation = OntologyRelations(ctx, platform)
+    platform.relations = platform.relation
+    platform.ontologies.check_relation = platform.relation.check
+    platform.ontologies.define_relation = platform.relation.define
+    platform.ontologies.select_path = platform.relation.select_path
+    platform.mapping = OntologyMapping(ctx, platform)
+    platform.mappings = platform.mapping
+    platform.ontologies.validate_mapping = platform.mapping.validate
+    platform.release = OntologyRelease(ctx, platform)
+    platform.ontology_release = platform.release
+    platform.ontologies.preview_release = platform.release.preview
+    platform.ontologies.apply_release = platform.release.apply
+    original_ontology_draft = platform.ontologies.draft
+
+    def _ontology_draft_dispatch(workspace_id, actor, *args, **kwargs):
+        # M05.1 adds a structured patch draft while the legacy text/LLM
+        # preview+apply method keeps its exact positional contract.
+        legacy_markers = {"text", "apply", "draft", "provider", "llm"}
+        new_style = ("base_version" in kwargs or "type_patch" in kwargs
+                     or len(args) >= 2 or (args and not isinstance(args[0], str))
+                     or (not args and not (set(kwargs) & legacy_markers)))
+        if new_style:
+            base_version = kwargs.pop("base_version", args[0] if args else None)
+            type_patch = kwargs.pop("type_patch", args[1] if len(args) > 1 else None)
+            return platform.ontology_edit.draft(
+                workspace_id, actor, base_version, type_patch)
+        return original_ontology_draft(workspace_id, actor, *args, **kwargs)
+
+    platform.ontologies.draft = _ontology_draft_dispatch
+    platform.ontologies.edit_draft = platform.ontology_edit.draft
+    platform.ontologies.suggest = platform.ontology_edit.suggest
+    platform.ontologies.accept_suggestion = platform.ontology_edit.accept_suggestion
+    platform.ontologies.reject_suggestion = platform.ontology_edit.reject_suggestion
+    platform.ontologies.edit_suggestion = platform.ontology_edit.edit_suggestion
+    platform.ontologies.undo = platform.ontology_edit.undo
+    platform.ontologies.save_draft = platform.ontology_edit.save_draft
+    platform.ontologies.get_draft = platform.ontology_edit.get
+    # Contract alias: capability.search / capability.open_form / submit_form / execute
+    platform.capabilities.search = platform.capability_search.search
+    platform.capabilities.open_form = platform.capability_search.open_form
+    platform.capabilities.submit_form = platform.capability_search.submit_form
+    platform.capabilities.execute = platform.capability_search.execute
 
     # Organization and identity are composed after the facade so the tools see
     # the same platform.security facade the API does.
@@ -649,6 +835,27 @@ def build_platform(config: PlatformConfig | None = None) -> Platform:
     platform.plugin_sandbox = SandboxUseCases(ctx)
     platform.eval_sets = EvalSetUseCases(ctx).bind_platform(platform)
     platform.digital_twin = DigitalTwinService(ctx)
+    platform.rule = RuleTraceService(ctx, platform)
+    platform.rule_evaluation = platform.rule
+    platform.rules.evaluate_version = platform.rule.evaluate
+    platform.rules.replay_version = platform.rule.replay
+    platform.rules.get_evaluation_evidence = platform.rule.get_evidence
+    platform.query_refine = QueryRefineService(ctx, platform)
+    platform.query = platform.query_refine
+    platform.queries = platform.query_refine
+    platform.metric = MetricAnalytics(ctx, platform)
+    platform.metric_analytics = platform.metric
+    platform.business_metrics.compute = platform.metric.compute
+    platform.business_metrics.configure_compute = platform.metric.configure
+    platform.business_metrics.create_goal = platform.metric.create_goal
+    platform.business_metrics.get_goal = platform.metric.get_goal
+    platform.twin_replay = TwinReplayService(ctx, platform)
+    platform.twin = platform.digital_twin
+    platform.digital_twin.replay = platform.twin_replay.replay
+    platform.digital_twin.record_event = platform.twin_replay.record_event
+    platform.digital_twin.diff = platform.twin_replay.diff
+    platform.digital_twin.events = platform.twin_replay.events
+    platform.digital_twin.get_simulation = platform.twin_replay.get_simulation
     platform.policy_drafts = PolicyDraftService(ctx, security_service)
     platform.async_tasks = AsyncTaskService(
         ctx, security_service, scheduler=lambda: platform.scheduler,

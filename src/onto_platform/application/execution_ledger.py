@@ -76,7 +76,7 @@ class ExecutionLedger:
         existing = self._ctx.repo.get("execution", workspace_id, record_id)
         if existing is not None:
             return self._replay_or_conflict(existing, function, target,
-                                            fingerprint)
+                                            fingerprint, actor)
         claim_id = f"exec_{self._ctx.id_factory()}"
         record = self._new_record(
             workspace_id, actor, function, target, args, key, claim_id,
@@ -90,7 +90,7 @@ class ExecutionLedger:
             if existing is None:  # pragma: no cover - defensive
                 raise
             return self._replay_or_conflict(existing, function, target,
-                                            fingerprint)
+                                            fingerprint, actor)
         return Claim(CLAIMED, record)
 
     def _new_record(self, workspace_id: str, actor: str, function: str,
@@ -118,13 +118,18 @@ class ExecutionLedger:
         }
 
     def _replay_or_conflict(self, existing: dict, function: str,
-                            target: str | None, fingerprint: str) -> Claim:
+                            target: str | None, fingerprint: str,
+                            actor: str) -> Claim:
         # reusing one key for a different action is a caller bug, not a replay
+        if (existing.get("actor") != actor):
+            raise ValidationError(
+                "idempotency key is already bound to a different principal")
         if (existing.get("function") != function
                 or existing.get("target") != target
                 or existing.get("args_fingerprint") != fingerprint):
             raise ValidationError(
-                "idempotency key is already bound to a different invocation")
+                "idempotency key is already bound to a different invocation "
+                "or payload digest")
         status = existing.get("status")
         if status == "running" or existing.get("in_flight"):
             return Claim(IN_PROGRESS, existing)

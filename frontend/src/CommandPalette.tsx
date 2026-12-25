@@ -27,6 +27,13 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   closeRef.current = onClose;
 
   useEffect(() => {
+    // Switching workspaces must drop the previous world's query and hit list;
+    // old results must never be interpreted against the new workspace.
+    setQ("");
+    setActive(0);
+  }, [wid]);
+
+  useEffect(() => {
     if (!open) return;
     const previousFocus = document.activeElement instanceof HTMLElement
       ? document.activeElement : null;

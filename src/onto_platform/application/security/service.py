@@ -200,7 +200,7 @@ class SecurityService:
         return found
 
     def roles_for(self, actor: str, workspace_id: str,
-                  attributes: dict | None = None) -> list[str]:
+                  attributes: dict | None = None, *, kind: str = "user") -> list[str]:
         """Direct roles from legacy membership + role bindings + groups."""
         roles = list(dict.fromkeys(self._membership_roles(actor, workspace_id)))
         groups = self._group_closure(actor, workspace_id)
@@ -222,7 +222,11 @@ class SecurityService:
             if (binding.scope_type == "tenant"
                     and binding.scope_id not in (tenant.tenant_id, workspace_id)):
                 continue
-            if binding.subject_type == "user":
+            # Scoped service bindings are the external-client equivalent of a
+            # user membership.  They are considered only when the resolved
+            # principal explicitly has kind 'service'; a user id can never
+            # inherit a service grant (and vice versa).
+            if binding.subject_type == ("service" if kind == "service" else "user"):
                 if binding.subject_id != actor:
                     continue
             elif binding.subject_type == "group":
@@ -284,7 +288,7 @@ class SecurityService:
             tenant_id=tenant_id,
             workspace_id=workspace_id,
             roles=tuple(self.roles_for(actor, workspace_id,
-                                       attributes=attrs)),
+                                       attributes=attrs, kind=kind)),
             attributes=attrs,
             on_behalf_of=on_behalf_of,
             authn_method=authn_method,

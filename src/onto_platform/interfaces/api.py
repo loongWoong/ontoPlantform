@@ -178,6 +178,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from ..bootstrap import Platform, PlatformConfig, build_platform
 from ..application.security import context as auth_context
+from ..application.capability_inventory import inventory_contract
 from .. import __version__
 from ..errors import (
     AccessDeniedError,
@@ -804,6 +805,14 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
         def _get_p2(self, wid: str, rest: list[str], query: dict,
                     user: str) -> None:
             """Read-only P2.4/P2.6/twin routes grouped by resource."""
+            if rest == ["twin", "replay", "describe"]:
+                return self._send(200, platform.twin_replay.describe())
+            if rest == ["twin", "events"]:
+                return self._send(200, platform.twin_replay.events(
+                    wid, user, str(query.get("object_ref") or query.get("ref") or "")))
+            if len(rest) == 3 and rest[:2] == ["twin", "simulations"]:
+                return self._send(200, platform.twin_replay.get_simulation(
+                    wid, user, rest[2]))
             if rest == ["twin", "snapshot"]:
                 service = self._require_service(platform.digital_twin,
                                                 "digital twin")
@@ -931,6 +940,20 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     mode=str(body.get("mode") or "copy"),
                     factor=float(body.get("factor", 1.0)),
                     active=bool(body.get("active", True))))
+            if rest == ["twin", "replay"]:
+                return self._send(200, platform.twin_replay.replay(
+                    wid, user, str(body.get("object_ref") or body.get("ref") or ""),
+                    body.get("as_of"), body.get("scenario")))
+            if rest == ["twin", "events"]:
+                return self._send(200, platform.twin_replay.record_event(
+                    wid, user, str(body.get("object_ref") or body.get("ref") or ""),
+                    str(body.get("effective_at") or ""), body.get("properties") or {},
+                    source=str(body.get("source") or "observation"),
+                    captured_at=body.get("captured_at"), event_seq=body.get("event_seq")))
+            if rest == ["twin", "diff"]:
+                return self._send(200, platform.twin_replay.diff(
+                    wid, user, str(body.get("object_ref") or body.get("ref") or ""),
+                    str(body.get("from_time") or ""), str(body.get("to_time") or "")))
             if rest == ["twin", "simulate"]:
                 service = self._require_service(platform.digital_twin,
                                                 "digital twin")
@@ -1033,9 +1056,75 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
+        def _get_task(self, wid: str, rest: list[str], query: dict,
+                      user: str) -> None:
+            service = platform.tasks
+            if len(rest) == 2 and rest[1] == "progress":
+                return self._send(200, service.get_progress(
+                    wid, user, rest[0], query.get("grant_ref")))
+            if len(rest) == 2 and rest[1] == "evidence":
+                return self._send(200, service.get_evidence(
+                    wid, user, rest[0], query.get("grant_ref"),
+                    cursor=self._query_int(query, "cursor", 0),
+                    limit=self._query_int(query, "limit", 20)))
+            if len(rest) == 2 and rest[0] == "grant":
+                return self._send(200, service.get_grant(wid, user, rest[1]))
+            raise ValidationError("unknown task route")
+
+        def _get_task_run(self, wid: str, rest: list[str], query: dict,
+                          user: str) -> None:
+            service = platform.task_workflow
+            if rest == ["describe"]:
+                return self._send(200, service.describe())
+            if len(rest) == 1:
+                return self._send(200, service.get(wid, user, rest[0]))
+            if len(rest) == 2 and rest[1] == "progress":
+                return self._send(200, service.progress(wid, user, rest[0]))
+            raise ValidationError("unknown task-run route")
+
+        def _get_task_templates(self, wid: str, rest: list[str], query: dict,
+                                user: str) -> None:
+            service = platform.task_templates
+            if rest == ["describe"]:
+                return self._send(200, service.describe())
+            if not rest:
+                return self._send(200, service.list_templates(wid, user))
+            if len(rest) == 1:
+                return self._send(200, service.get_template(wid, user, rest[0]))
+            raise ValidationError("unknown task-templates route")
+
+        def _get_task_plan(self, wid: str, rest: list[str], query: dict,
+                           user: str) -> None:
+            if len(rest) == 1:
+                return self._send(200, platform.task_templates.get_plan(
+                    wid, user, rest[0]))
+            raise ValidationError("unknown task-plan route")
+
+        def _get_capability_step(self, wid: str, rest: list[str], query: dict,
+                                 user: str) -> None:
+            if len(rest) == 1:
+                return self._send(200, platform.capabilities.open_form(
+                    wid, user, rest[0]))
+            raise ValidationError("unknown capability-step route")
+
+        def _get_models(self, wid: str, rest: list[str], query: dict,
+                        user: str) -> None:
+            service = platform.model
+            if rest == ["describe"]:
+                return self._send(200, service.describe())
+            if not rest:
+                return self._send(200, service.list_models(wid, user))
+            if len(rest) == 1:
+                return self._send(200, service.get_model(wid, user, rest[0]))
+            raise ValidationError("unknown model route")
+
         def _get_security(self, wid: str, rest: list[str], query: dict,
                           user: str) -> None:
             """Read the permission console's policy/evidence views."""
+            if rest == ["policy", "effective"]:
+                return self._send(200, platform.policy.effective(
+                    wid, user, str(query.get("subject_ref")
+                                   or query.get("subject") or user)))
             if rest == ["breakglass"]:
                 return self._send(200, platform.break_glass.list(wid, user))
             if rest == ["mfa", "status"]:
@@ -1169,16 +1258,119 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if rest == ["members"]:
                 return self._send(200, platform.workspaces.list_members(
                     wid, actor=user))
+            if rest == ["capability-catalog"]:
+                return self._send(200, platform.capability_catalog.get(
+                    wid, user, version=query.get("version")))
+            if rest == ["capability-catalog", "versions"]:
+                return self._send(200, platform.capability_catalog.versions(
+                    wid, user))
+            if len(rest) == 3 and rest[:2] == ["capability-catalog", "describe"]:
+                return self._send(200, platform.capability_catalog.describe(
+                    wid, user, rest[2], version=query.get("version")))
+            if rest == ["capability-inventory", "contract"]:
+                return self._send(200, inventory_contract())
+            if rest == ["capability-inventory"]:
+                return self._send(200, platform.capability_inventory.scan(
+                    wid, user))
+            if rest == ["policy", "effective"]:
+                return self._send(200, platform.policy.effective(
+                    wid, user, str(query.get("subject_ref")
+                                   or query.get("subject") or user)))
+            if rest[:1] == ["task"]:
+                return self._get_task(wid, rest[1:], query, user)
+            if rest[:1] == ["task-run"]:
+                return self._get_task_run(wid, rest[1:], query, user)
+            if rest[:1] == ["task-templates"]:
+                return self._get_task_templates(wid, rest[1:], query, user)
+            if rest[:1] == ["task-plan"]:
+                return self._get_task_plan(wid, rest[1:], query, user)
+            if rest[:1] == ["capability-steps"]:
+                return self._get_capability_step(wid, rest[1:], query, user)
+            if rest[:1] == ["models"]:
+                return self._get_models(wid, rest[1:], query, user)
+            if rest in (["sources", "describe"], ["source", "describe"]):
+                return self._send(200, platform.source.describe())
+            if rest == ["profile", "describe"]:
+                return self._send(200, platform.profile.describe())
+            if rest in (["binding", "describe"], ["bindings", "describe"]):
+                return self._send(200, platform.binding.describe())
+            if rest == ["schema", "describe"]:
+                return self._send(200, platform.schema.describe())
+            if rest == ["schema", "blocks"]:
+                return self._send(200, platform.schema.blocks(
+                    wid, user, query.get("target_ref")))
+            if rest == ["schema", "remap-tasks"]:
+                return self._send(200, platform.schema.remap_tasks(
+                    wid, user, query.get("status")))
+            if rest == ["profile", "standards"]:
+                return self._send(200, platform.profile.list_standards(wid, user))
+            if rest == ["profile", "reports"]:
+                return self._send(200, platform.profile.reports(
+                    wid, user, query.get("snapshot_ref")))
             if rest[:1] == ["security"]:
                 return self._get_security(wid, rest[1:], query, user)
             if rest == ["llm-config"]:
                 return self._send(200, platform.llm_config.get(wid, user))
+            if rest[:2] == ["ontology", "drafts"]:
+                if rest[2:] == ["describe"]:
+                    return self._send(200, platform.ontology_edit.describe())
+                if len(rest) == 3:
+                    return self._send(200, platform.ontology_edit.get(
+                        wid, user, rest[2]))
+                if len(rest) == 4 and rest[3] == "paths":
+                    return self._send(200, platform.relation.selected_path(
+                        wid, user, rest[2], str(query.get("source") or ""),
+                        str(query.get("target") or "")))
+                raise ValidationError("unknown ontology draft route")
+            if rest == ["relation", "describe"]:
+                return self._send(200, platform.relation.describe())
+            if rest == ["mapping", "describe"]:
+                return self._send(200, platform.mapping.describe())
+            if rest == ["release", "describe"]:
+                return self._send(200, platform.release.describe())
+            if rest[:2] == ["release", "candidates"] and len(rest) == 3:
+                return self._send(200, platform.release.get_candidate(wid, user, rest[2]))
+            if rest[:2] == ["release", "releases"] and len(rest) == 3:
+                return self._send(200, platform.release.get_release(wid, user, rest[2]))
+            if rest[:2] == ["mapping", "drafts"] and len(rest) == 3:
+                return self._send(200, platform.mapping.get(wid, user, rest[2]))
             if rest == ["ontology"]:
                 return self._send(200, platform.ontologies.get(wid, actor=user))
             if rest == ["ontology", "impact"]:
                 return self._send(200, platform.ontologies.impact(wid, user))
             if rest[:2] == ["ontology", "workflow"]:
                 return self._workflow_get(wid, rest[2:], query, user)
+            if rest == ["rule", "describe"]:
+                return self._send(200, platform.rule.describe())
+            if len(rest) == 3 and rest[:2] == ["rule", "evidence"]:
+                return self._send(200, platform.rule.get_evidence(wid, user, rest[2]))
+            if rest == ["query-refine", "describe"]:
+                return self._send(200, platform.query_refine.describe())
+            if len(rest) == 3 and rest[:2] == ["query-refine", "evidence"]:
+                return self._send(200, platform.query_refine.get_evidence(
+                    wid, user, rest[2]))
+            if len(rest) == 3 and rest[:2] == ["query-refine", "feedback"]:
+                return self._send(200, platform.query_refine.list_feedback(
+                    wid, user, rest[2]))
+            if len(rest) == 2 and rest[0] == "query-refine":
+                return self._send(200, platform.query_refine.get(wid, user, rest[1]))
+            if rest == ["metric", "describe"]:
+                return self._send(200, platform.metric.describe())
+            if rest == ["metric", "goals"]:
+                return self._send(200, platform.metric.list_goals(wid, user))
+            if len(rest) == 3 and rest[:2] == ["metric", "goals"]:
+                return self._send(200, platform.metric.get_goal(wid, user, rest[2]))
+            if rest == ["metric", "config"]:
+                return self._send(200, platform.metric.get_config(
+                    wid, user, query.get("metric_version") or query.get("key") or ""))
+            if rest == ["objects", "query", "describe"]:
+                return self._send(200, platform.objects.describe())
+            if rest == ["objects", "sets"]:
+                return self._send(200, platform.objects.list_sets(wid, user))
+            if len(rest) == 3 and rest[:2] == ["objects", "sets"]:
+                return self._send(200, platform.objects.get_set(wid, user, rest[2]))
+            if len(rest) == 4 and rest[:3] == ["objects", "query", "evidence"]:
+                return self._send(200, platform.objects.get_evidence(wid, user, rest[3]))
             if rest[:1] == ["standards"]:
                 return self._get_standards(wid, rest[1:], query, user)
             if rest[:1] in (["twin"], ["event-schemas"], ["event-bridges"],
@@ -1382,6 +1574,9 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     raise NotFoundError(f"execution not found: {rest[1]!r}")
                 platform.ctx.require(user, wid, "viewer")
                 return self._send(200, record)
+            if len(rest) == 3 and rest[0] == "executions" and rest[2] == "inspect":
+                return self._send(200, platform.executions.inspect(
+                    wid, user, rest[1]))
             if rest == ["verify"]:
                 return self._send(200, platform.verifier.verify_workspace(
                     wid, user, object_type=query.get("object_type"),
@@ -1815,8 +2010,196 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 "llm_provider": type(provider).__name__,
             })
 
+        def _post_approvals(self, wid: str, rest: list[str], body: dict,
+                            user: str) -> None:
+            service = platform.approvals
+            if rest in ([], ["request"]):
+                return self._send(200, service.request(
+                    wid, user, str(body.get("preview_ref") or ""),
+                    risk_tier=body.get("risk_tier"),
+                    ttl_seconds=body.get("ttl_seconds"),
+                    note=str(body.get("note") or "")))
+            if len(rest) == 2 and rest[1] == "confirm":
+                return self._send(200, service.confirm(
+                    wid, user, rest[0], comment=str(body.get("comment") or "")))
+            if len(rest) == 2 and rest[1] == "decide":
+                return self._send(200, service.decide(
+                    wid, user, rest[0], body.get("approved"),
+                    comment=str(body.get("comment") or "")))
+            if rest == ["consume"]:
+                return self._send(200, service.consume(
+                    wid, str(body.get("preview_ref") or ""),
+                    body.get("approval_ref"),
+                    str(body.get("execution_id") or "")))
+            if len(rest) == 2 and rest[1] == "consume":
+                return self._send(200, service.consume(
+                    wid, str(body.get("preview_ref") or ""), rest[0],
+                    str(body.get("execution_id") or "")))
+            if len(rest) == 1:
+                return self._send(200, service.get_decision(
+                    wid, user, rest[0]))
+            raise ValidationError("unknown approval route")
+
+        def _post_context(self, wid: str, rest: list[str], body: dict,
+                          user: str) -> None:
+            service = platform.context
+            if rest == ["resolve"]:
+                return self._send(200, service.resolve(
+                    wid, user, str(body.get("task_id") or ""),
+                    body.get("focus_refs"), body.get("filters"),
+                    timezone=body.get("timezone"),
+                    selection=body.get("selection")))
+            if rest == ["get"]:
+                return self._send(200, service.get(
+                    wid, user, str(body.get("context_ref") or ""),
+                    include_semantics=bool(body.get("include_semantics", False))))
+            if rest == ["read"]:
+                return self._send(200, service.read(
+                    wid, user, str(body.get("context_ref") or ""),
+                    cursor=body.get("cursor", 0), limit=body.get("limit", 20)))
+            raise ValidationError("unknown context route")
+
+        def _post_gate(self, wid: str, rest: list[str], body: dict,
+                       user: str) -> None:
+            service = platform.gate
+            if rest == ["check"]:
+                return self._send(200, service.check(
+                    wid, user, str(body.get("manifest_ref") or ""),
+                    body.get("reports", []), body.get("thresholds")))
+            if rest == ["get"]:
+                return self._send(200, service.get(
+                    wid, user, str(body.get("gate_ref") or "")))
+            if rest == ["history"]:
+                return self._send(200, service.history(
+                    wid, user, body.get("manifest_ref")))
+            raise ValidationError("unknown gate route")
+
+        def _post_channel(self, wid: str, rest: list[str], body: dict,
+                          user: str) -> None:
+            service = platform.channel
+            if rest == ["describe"]:
+                return self._send(200, service.describe())
+            if rest in ([], ["invoke"]):
+                return self._send(200, service.invoke(
+                    wid, user, str(body.get("capability_id") or body.get("id") or ""),
+                    body.get("payload"), body.get("preview_ref"),
+                    write=bool(body.get("write", False)), channel="rest"))
+            raise ValidationError("unknown channel route")
+
+        def _post_task(self, wid: str, rest: list[str], body: dict,
+                       user: str) -> None:
+            service = platform.tasks
+            if rest == ["handoff"]:
+                grant = service.handoff(
+                    wid, user, str(body.get("task_id") or ""),
+                    str(body.get("delegate_ref") or ""),
+                    body.get("scope"), body.get("expires_at"))
+                return self._send(200, {"grant_ref": grant})
+            if rest == ["revoke"]:
+                return self._send(200, service.revoke(
+                    wid, user, str(body.get("grant_ref") or "")))
+            if len(rest) == 3 and rest[0] == "grant" and rest[2] == "revoke":
+                return self._send(200, service.revoke(wid, user, rest[1]))
+            if len(rest) == 2 and rest[1] == "input":
+                return self._send(200, service.submit_input(
+                    wid, user, rest[0], body.get("grant_ref"), body.get("patch") or {}))
+            if len(rest) == 2 and rest[1] == "resume":
+                return self._send(200, service.resume(
+                    wid, user, rest[0], body.get("grant_ref"),
+                    body.get("checkpoint_version"), body.get("patch") or {}))
+            raise ValidationError("unknown task route")
+
+        def _post_task_run(self, wid: str, rest: list[str], body: dict,
+                           user: str) -> None:
+            service = platform.task_workflow
+            if rest == ["start"]:
+                return self._send(200, service.start(
+                    wid, user, str(body.get("task_id") or ""),
+                    body.get("steps") or [], body.get("inputs")))
+            if len(rest) == 2 and rest[1] == "resume":
+                return self._send(200, service.resume(
+                    wid, user, rest[0], body.get("checkpoint_version"),
+                    body.get("patch") or {}))
+            if len(rest) == 2 and rest[1] == "cancel":
+                return self._send(200, service.cancel(
+                    wid, user, rest[0], body.get("checkpoint_version")))
+            raise ValidationError("unknown task-run route")
+
+        def _post_task_plan(self, wid: str, rest: list[str], body: dict,
+                            user: str) -> None:
+            service = platform.task_templates
+            if rest in ([], ["plan"]):
+                return self._send(200, service.plan(
+                    wid, user, str(body.get("template_id") or ""),
+                    body.get("inputs") or {}, body.get("context_ref")))
+            if rest == ["instantiate"]:
+                return self._send(200, service.instantiate(
+                    wid, user, str(body.get("plan_ref") or ""),
+                    body.get("task_id")))
+            if rest == ["replay"]:
+                return self._send(200, service.replay(
+                    wid, user, str(body.get("template_id") or ""),
+                    body.get("inputs") or {},
+                    str(body.get("scenario") or "normal")))
+            raise ValidationError("unknown task-plan route")
+
+        def _post_capability_step(self, wid: str, rest: list[str], body: dict,
+                                  user: str) -> None:
+            service = platform.capabilities
+            if len(rest) == 2 and rest[1] == "input":
+                return self._send(200, service.submit_form(
+                    wid, user, rest[0], body.get("inputs") or {}))
+            if len(rest) == 2 and rest[1] == "execute":
+                return self._send(200, service.execute(
+                    wid, user, rest[0],
+                    body.get("candidate_id") or body.get("capability_id"),
+                    body.get("idempotency_key")))
+            raise ValidationError("unknown capability-step route")
+
+        def _post_models(self, wid: str, rest: list[str], body: dict,
+                         user: str) -> None:
+            service = platform.model
+            if rest == ["register"]:
+                if {"api_key", "secret", "token", "password", "authorization"} & set(body):
+                    raise ValidationError(
+                        "raw secrets are not accepted; provide credential_ref only")
+                return self._send(200, service.register(
+                    wid, user, str(body.get("model_id") or body.get("id") or ""),
+                    str(body.get("provider") or ""), str(body.get("model") or ""),
+                    version=str(body.get("version") or "1"),
+                    credential_ref=str(body.get("credential_ref") or ""),
+                    available=body.get("available", True),
+                    tool_support=body.get("tool_support", True),
+                    context_window=body.get("context_window", 8192),
+                    max_output_tokens=body.get("max_output_tokens", 2048),
+                    cost_per_1k=body.get("cost_per_1k", 0.0),
+                    priority=body.get("priority", 0)))
+            if rest == ["route"]:
+                return self._send(200, service.route(
+                    wid, user, str(body.get("task_id") or ""),
+                    body.get("policy_ref"), body.get("budget"),
+                    template_id=body.get("template_id"),
+                    failure=body.get("failure")))
+            if len(rest) == 2 and rest[1] == "availability":
+                return self._send(200, service.set_availability(
+                    wid, user, rest[0], bool(body.get("available", True))))
+            raise ValidationError("unknown model route")
+
         def _post_security(self, wid: str, rest: list[str], body: dict,
                            user: str) -> None:
+            if rest[:1] == ["approvals"]:
+                return self._post_approvals(wid, rest[1:], body, user)
+            if rest == ["policy", "check"]:
+                return self._send(200, platform.policy.check(
+                    wid, user, str(body.get("subject_ref")
+                                   or body.get("subject") or user),
+                    body.get("resource_ref", body.get("resource", "workspace")),
+                    str(body.get("operation") or body.get("action") or ""),
+                    attributes=body.get("attributes") or None))
+            if rest == ["policy", "effective"]:
+                return self._send(200, platform.policy.effective(
+                    wid, user, str(body.get("subject_ref")
+                                   or body.get("subject") or user)))
             if rest == ["breakglass", "request"]:
                 return self._send(201, platform.break_glass.request(
                     wid, user, str(body.get("reason") or ""),
@@ -2034,6 +2417,81 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, platform.workspaces.add_member(
                     wid, body.get("member") or body["user_id"], body["role"],
                     actor=user))
+            if rest == ["capability-catalog", "publish"]:
+                return self._send(200, platform.capability_catalog.publish(
+                    wid, user, entries=body.get("entries"),
+                    base_version=body.get("base_version"),
+                    compatibility=body.get("compatibility")))
+            if rest == ["capability-inventory", "diff"]:
+                return self._send(200, platform.capability_inventory.diff(
+                    wid, user, base=body.get("base"),
+                    revision=body.get("revision")))
+            if rest == ["policy", "check"]:
+                return self._send(200, platform.policy.check(
+                    wid, user, str(body.get("subject_ref")
+                                   or body.get("subject") or user),
+                    body.get("resource_ref", body.get("resource", "workspace")),
+                    str(body.get("operation") or body.get("action") or ""),
+                    attributes=body.get("attributes") or None))
+            if rest == ["policy", "effective"]:
+                return self._send(200, platform.policy.effective(
+                    wid, user, str(body.get("subject_ref")
+                                   or body.get("subject") or user)))
+            if rest[:1] == ["approvals"]:
+                return self._post_approvals(wid, rest[1:], body, user)
+            if rest[:1] in (["context"], ["contexts"]):
+                return self._post_context(wid, rest[1:], body, user)
+            if rest[:1] == ["gate"]:
+                return self._post_gate(wid, rest[1:], body, user)
+            if rest[:1] == ["channel"]:
+                return self._post_channel(wid, rest[1:], body, user)
+            if rest[:1] == ["task"]:
+                return self._post_task(wid, rest[1:], body, user)
+            if rest[:1] == ["task-run"]:
+                return self._post_task_run(wid, rest[1:], body, user)
+            if rest[:1] == ["task-plan"]:
+                return self._post_task_plan(wid, rest[1:], body, user)
+            if rest[:1] == ["capability-steps"]:
+                return self._post_capability_step(wid, rest[1:], body, user)
+            if rest[:1] == ["models"]:
+                return self._post_models(wid, rest[1:], body, user)
+            if rest in (["sources", "discover"], ["source", "discover"]):
+                return self._send(200, platform.data.discover(
+                    wid, user,
+                    str(body.get("connection_ref") or body.get("source_id") or ""),
+                    body.get("scope"), body.get("cursor"),
+                    limit=body.get("limit", 20)))
+            if rest == ["profile", "check"]:
+                return self._send(200, platform.profile.check(
+                    wid, user, str(body.get("snapshot_ref") or ""),
+                    body.get("key_fields"), body.get("standard_ref")))
+            if rest in (["binding", "preview"], ["bindings", "preview"]):
+                return self._send(200, platform.binding.preview(
+                    wid, user, str(body.get("binding_ref") or ""),
+                    body.get("filters"), body.get("budget"),
+                    sort=body.get("sort"), aggregate=body.get("aggregate")))
+            if rest == ["schema", "diff"]:
+                return self._send(200, platform.schema.diff(
+                    wid, user, str(body.get("before_ref") or ""),
+                    str(body.get("after_ref") or "")))
+            if rest == ["schema", "recheck"]:
+                return self._send(200, platform.schema.recheck(
+                    wid, user, str(body.get("diff_ref") or ""),
+                    str(body.get("after_ref") or "")))
+            if rest == ["profile", "standards"]:
+                return self._send(200, platform.profile.register_standard(
+                    wid, user, str(body.get("standard_id") or body.get("id") or ""),
+                    body.get("rules") or {
+                        key: value for key, value in body.items()
+                        if key not in ("standard_id", "id")}))
+            if rest == ["capabilities", "search"]:
+                return self._send(200, platform.capabilities.search(
+                    wid, user, str(body.get("intent") or ""),
+                    body.get("context_ref"), body.get("cursor"),
+                    body.get("limit", 8)))
+            if rest in (["open"], ["workspace", "open"]):
+                return self._send(200, platform.workspaces.open(
+                    wid, user, body.get("space_ref"), body.get("route")))
             if rest[:1] == ["security"]:
                 return self._post_security(wid, rest[1:], body, user)
             if rest[:1] in (["twin"], ["event-schemas"], ["event-bridges"],
@@ -2043,6 +2501,106 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, platform.llm_config.put(wid, user, body))
             if rest == ["llm-config", "check"]:
                 return self._send(200, platform.llm_config.check(wid, user))
+            if rest[:1] == ["ontology"] and len(rest) >= 2 \
+                    and rest[1] == "drafts":
+                service = platform.ontology_edit
+                tail = rest[2:]
+                if not tail:
+                    return self._send(200, service.draft(
+                        wid, user, body.get("base_version"), body.get("type_patch")))
+                if len(tail) == 1:
+                    return self._send(200, service.get(wid, user, tail[0]))
+                draft_ref = tail[0]
+                if tail[1:] == ["suggest"]:
+                    return self._send(200, service.suggest(
+                        wid, user, draft_ref, body.get("terms"), body.get("fields")))
+                if tail[1:] == ["undo"]:
+                    return self._send(200, service.undo(wid, user, draft_ref))
+                if tail[1:] == ["save"]:
+                    return self._send(200, service.save_draft(wid, user, draft_ref))
+                if tail[1:] == ["relations", "check"]:
+                    options = {key: value for key, value in body.items()
+                               if key not in ("endpoints", "cardinality")}
+                    return self._send(200, platform.relation.check(
+                        wid, user, draft_ref, body.get("endpoints"),
+                        body.get("cardinality"), **options))
+                if tail[1:] == ["relations", "define"]:
+                    return self._send(200, platform.relation.define(
+                        wid, user, draft_ref, str(body.get("name") or ""),
+                        body.get("endpoints"), body.get("cardinality"),
+                        inverse_name=str(body.get("inverse_name")
+                                         or body.get("inverse") or ""),
+                        keys=body.get("keys"),
+                        description=str(body.get("description") or ""),
+                        mode=str(body.get("mode") or "add"),
+                        direction=str(body.get("direction") or "forward")))
+                if tail[1:] == ["paths", "select"]:
+                    return self._send(200, platform.relation.select_path(
+                        wid, user, draft_ref, str(body.get("source") or ""),
+                        str(body.get("target") or ""), str(body.get("path_id") or "")))
+                if len(tail) == 4 and tail[1] == "suggestions":
+                    sid, action = tail[2], tail[3]
+                    if action == "accept":
+                        return self._send(200, service.accept_suggestion(
+                            wid, user, draft_ref, sid, body.get("edits"), body.get("choice")))
+                    if action == "reject":
+                        return self._send(200, service.reject_suggestion(
+                            wid, user, draft_ref, sid, str(body.get("reason") or "")))
+                    if action == "edit":
+                        return self._send(200, service.edit_suggestion(
+                            wid, user, draft_ref, sid, body.get("edits") or {}))
+                raise ValidationError("unknown ontology draft route")
+            if rest == ["mapping", "configure"]:
+                return self._send(200, platform.mapping.configure(
+                    wid, user, str(body.get("draft_ref") or ""),
+                    str(body.get("snapshot_ref") or ""), body.get("fields") or [],
+                    key_fields=body.get("key_fields"), asset=body.get("asset"),
+                    target_type=body.get("target_type")))
+            if rest == ["mapping", "confirm-keys"]:
+                return self._send(200, platform.mapping.confirm_keys(
+                    wid, user, str(body.get("draft_ref") or ""),
+                    body.get("key_fields") or []))
+            if rest == ["mapping", "validate"]:
+                return self._send(200, platform.mapping.validate(
+                    wid, user, str(body.get("draft_ref") or ""),
+                    str(body.get("snapshot_ref") or ""), body.get("key_fields")))
+            if rest == ["mapping", "handoff"]:
+                return self._send(200, platform.mapping.handoff(
+                    wid, user, str(body.get("task_id") or ""),
+                    str(body.get("draft_ref") or ""), str(body.get("delegate_ref") or ""),
+                    scopes=body.get("scopes") or body.get("scope"),
+                    expires_at=body.get("expires_at")))
+            if rest == ["mapping", "load-authorized"]:
+                return self._send(200, platform.mapping.load_authorized(
+                    wid, user, str(body.get("task_id") or ""),
+                    str(body.get("grant_ref") or "")))
+            if rest == ["mapping", "submit"]:
+                return self._send(200, platform.mapping.submit(
+                    wid, user, str(body.get("task_id") or ""),
+                    str(body.get("grant_ref") or ""), str(body.get("draft_ref") or ""),
+                    str(body.get("draft_digest") or ""),
+                    key_fields=body.get("key_fields"), snapshot_ref=body.get("snapshot_ref"),
+                    report_ref=body.get("report_ref")))
+            if rest == ["release", "preview"]:
+                return self._send(200, platform.release.preview(
+                    wid, user, str(body.get("draft_ref") or "")))
+            if rest == ["release", "request-approval"]:
+                return self._send(200, platform.release.request_approval(
+                    wid, user, str(body.get("candidate_ref") or ""),
+                    int(body.get("ttl_seconds") or 3600)))
+            if rest == ["release", "approve"]:
+                return self._send(200, platform.release.approve(
+                    wid, user, str(body.get("approval_ref") or ""),
+                    bool(body.get("approved", True)), str(body.get("comment") or "")))
+            if rest == ["release", "apply"]:
+                return self._send(200, platform.release.apply(
+                    wid, user, str(body.get("candidate_ref") or ""),
+                    str(body.get("approval_ref") or ""),
+                    simulate_failure=bool(body.get("simulate_failure", False))))
+            if rest == ["release", "rollback"]:
+                return self._send(200, platform.release.rollback(
+                    wid, user, str(body.get("release_ref") or ""),
+                    str(body.get("reason") or "")))
             if rest == ["ontology"]:
                 return self._send(200, platform.ontologies.create(
                     wid, body.get("name", ""), actor=user,
@@ -2142,6 +2700,11 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     at=body.get("at")))
             if len(rest) == 3 and rest[0] == "capabilities" and rest[2] == "publish":
                 return self._send(200, platform.capabilities.publish(wid, rest[1], user))
+            if len(rest) == 3 and rest[0] == "capabilities" and rest[2] == "validate":
+                return self._send(200, platform.capabilities.validate(
+                    wid, user, rest[1], body.get("input"),
+                    resource_version=body.get("resource_version"),
+                    target=body.get("target")))
             if len(rest) == 3 and rest[0] == "capabilities" and rest[2] == "clone":
                 return self._send(200, platform.capabilities.clone(
                     wid, user, rest[1], key=body.get("key"),
@@ -2178,7 +2741,9 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                         or body.get("idempotency_key")),
                     timeout_seconds=(
                         float(body["timeout"])
-                        if body.get("timeout") is not None else None))
+                        if body.get("timeout") is not None else None),
+                    expected_version=body.get(
+                        "expected_version", body.get("resource_version")))
                 status = 202 if result.get("status") == "unknown" else 200
                 return self._send(status, result)
             if rest == ["smart-ui", "config"]:
@@ -2458,13 +3023,81 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if len(rest) == 3 and rest[0] == "todos" and rest[2] == "resolve":
                 return self._send(200, platform.objectives.resolve_todo(
                     wid, user, rest[1], note=body.get("note", "")))
+            if rest == ["rule", "evaluate"]:
+                return self._send(200, platform.rule.evaluate(
+                    wid, user, body.get("rule_version"),
+                    body.get("object_refs") or [], body.get("window")))
+            if rest == ["rule", "replay"]:
+                return self._send(200, platform.rule.replay(
+                    wid, user, body.get("rule_version"),
+                    body.get("samples") or [], baseline_rule=body.get("baseline_rule"),
+                    window=body.get("window")))
+            if rest == ["query-refine", "create"]:
+                tree = {key: value for key, value in body.items() if key != "kind"}
+                return self._send(200, platform.query_refine.create(
+                    wid, user, body.get("kind"), **tree))
+            if rest == ["query-refine", "refine"]:
+                return self._send(200, platform.query_refine.refine(
+                    wid, user, str(body.get("query_ref") or ""),
+                    body.get("patch") or {}))
+            if rest == ["query-refine", "recompute"]:
+                return self._send(200, platform.query_refine.recompute(
+                    wid, user, str(body.get("query_ref") or "")))
+            if rest == ["query-refine", "feedback"]:
+                return self._send(200, platform.query_refine.feedback(
+                    wid, user, str(body.get("query_ref") or ""),
+                    str(body.get("verdict") or ""), str(body.get("comment") or ""),
+                    body.get("correction")))
+            if rest == ["metric", "configure"]:
+                body_config = {key: value for key, value in body.items()
+                               if key not in ("user", "metric_key", "key", "version")}
+                return self._send(200, platform.metric.configure(
+                    wid, user, str(body.get("metric_key") or body.get("key") or ""),
+                    body.get("version"), body_config))
+            if rest == ["metric", "goals"]:
+                return self._send(200, platform.metric.create_goal(
+                    wid, user, str(body.get("name") or ""),
+                    body.get("metric_version") or body.get("metric_key"),
+                    body.get("target"), body.get("period"),
+                    direction=str(body.get("direction") or "higher_is_better"),
+                    tolerance=body.get("tolerance", "0"), unit=body.get("unit"),
+                    dimensions=body.get("dimensions")))
+            if rest == ["metric", "compute"]:
+                return self._send(200, platform.metric.compute(
+                    wid, user, body.get("metric_version"), body.get("window"),
+                    body.get("dimensions"), body.get("goal_ref")))
+            if rest == ["metric", "drilldown"]:
+                return self._send(200, platform.metric.drilldown(
+                    wid, user, str(body.get("result_ref") or ""),
+                    int(body.get("group_index", 0)), int(body.get("limit", 100))))
             if rest == ["objects", "query"]:
+                if any(key in body for key in ("type_ref", "predicate", "sort", "cursor")):
+                    return self._send(200, platform.objects.query(
+                        wid, user,
+                        str(body.get("type_ref") or body.get("object_type") or ""),
+                        body.get("predicate"), body.get("sort"), body.get("cursor"),
+                        limit=int(body.get("limit", 50)), paths=body.get("paths")))
                 return self._send(200, platform.unified_objects(
                     wid, user, str(body.get("object_type") or ""),
                     filters=body.get("filters") or {},
                     paths=body.get("paths"),
                     limit=int(body.get("limit", 50)),
                     offset=int(body.get("offset", 0))))
+            if rest == ["objects", "query", "describe"]:
+                return self._send(200, platform.objects.describe())
+            if rest == ["objects", "sets"]:
+                if self.command == "GET":
+                    return self._send(200, platform.objects.list_sets(wid, user))
+                return self._send(200, platform.objects.save_set(
+                    wid, user, str(body.get("name") or ""),
+                    str(body.get("type_ref") or body.get("object_type") or ""),
+                    body.get("predicate"), body.get("sort"), body.get("paths"),
+                    mode=str(body.get("mode") or "dynamic"),
+                    limit=int(body.get("limit", 500))))
+            if len(rest) == 3 and rest[0] == "objects" and rest[1] == "sets":
+                return self._send(200, platform.objects.get_set(wid, user, rest[2]))
+            if len(rest) == 4 and rest[:3] == ["objects", "query", "evidence"]:
+                return self._send(200, platform.objects.get_evidence(wid, user, rest[3]))
             if rest == ["ask"]:
                 return self._send(200, platform.intelligence.ask(
                     wid, user, body.get("question", "")))

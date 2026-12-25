@@ -2254,6 +2254,16 @@ export interface Api {
   scheduler(): Promise<SchedulerStatus>;
   workspaces(): Promise<Workspace[]>;
   createWorkspace(name: string, description: string): Promise<Workspace>;
+  openWorkspace(wid: string, route?: string | Record<string, unknown>): Promise<{
+    allowed_routes: { id: string; label: string; group: string; action: string; deep_link: string }[];
+    tasks: { id: string; title: string; status: string; blocker: string | null;
+      next_action: { label: string; route: string; params: Record<string, string> } }[];
+    route: { id: string; label: string; group: string; group_label: string;
+      deep_link: string; params: Record<string, string> };
+    return_to: string;
+    quick_actions: { id: string; label: string; route: string; enabled: boolean;
+      deep_link: string }[];
+  }>;
   deleteWorkspace(wid: string): Promise<{ id: string; name: string; deleted: boolean; removed_documents: number }>;
   /** 清空工作空间的业务内容（保留空间、成员、模型配置与审计）；confirmName 必须精确等于空间名。 */
   resetWorkspace(wid: string, confirmName: string): Promise<ResetWorkspaceResult>;
@@ -2603,6 +2613,7 @@ export const api: Api = {
   scheduler: () => call("/api/scheduler"),
   workspaces: () => call("/api/workspaces"),
   createWorkspace: (name, description) => post("/api/workspaces", { name, description }),
+  openWorkspace: (wid, route) => post(ws(wid, "/open"), { route }),
   deleteWorkspace: wid => post(ws(wid, "/delete"), { confirm: true }),
   resetWorkspace: (wid, confirmName) =>
     post(ws(wid, "/reset"), { confirm: true, confirm_name: confirmName }),

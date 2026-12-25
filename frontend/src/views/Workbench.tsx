@@ -213,6 +213,18 @@ export function Workbench() {
         </div>
       )}
 
+      {wid && (
+        <Card title="常用入口" sub="四条主路径随时可达；入口只做导航，不伪造完成状态。"
+              aside={<Tag kind="plain">工作空间 {workspaceName}</Tag>}>
+          <div className="btn-row flat" data-home-actions>
+            <Btn variant="subtle" onClick={() => go("data")}>接入数据</Btn>
+            <Btn variant="subtle" onClick={() => go("ontology")}>创建本体</Btn>
+            <Btn variant="subtle" onClick={() => go("state")}>探索数据</Btn>
+            <Btn variant="subtle" onClick={() => go("application")}>构建应用</Btn>
+          </div>
+        </Card>
+      )}
+
       {!wid ? (
         <>
           <Card title="五步上线" sub="每一步都对应界面里的一个页面，完成状态来自真实数据。">
