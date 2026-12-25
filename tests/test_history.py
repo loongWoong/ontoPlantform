@@ -90,6 +90,34 @@ def test_changes_cursor_resumes(platform):
     assert gateway.observe_changes(tail[-1]["seq"]) == []
 
 
+def test_visible_changes_limit_returns_the_same_tail(platform):
+    wid = seed_workspace(platform)
+    for _ in range(6):
+        platform.capabilities.invoke(
+            wid, "admin", "Vehicle.recharge",
+            target="Vehicle/V001", args={"amount": 1})
+    all_rows = platform.history.visible_changes(wid, "admin", 0)
+    assert len(all_rows) > 5
+    tail = platform.history.visible_changes(wid, "admin", 0, limit=5)
+    assert [entry["seq"] for entry in tail] == [
+        entry["seq"] for entry in all_rows[-5:]]
+
+
+def test_changes_for_filters_before_security_redaction(platform, monkeypatch):
+    wid = seed_workspace(platform)
+    original = platform.history.redact_changes
+    seen: list[int] = []
+
+    def spy(workspace_id, actor, entries):
+        seen.append(len(entries))
+        return original(workspace_id, actor, entries)
+
+    monkeypatch.setattr(platform.history, "redact_changes", spy)
+    history = platform.history.changes_for(wid, "admin", "NoSuch/404")
+    assert history["changes"] == []
+    assert seen == [0]
+
+
 def test_console_shows_asof(platform):
     """The shipped console bundle wires the as-of read-back (1.9 DoD)."""
     from pathlib import Path
@@ -154,4 +182,3 @@ def test_object_as_of_timestamp_shows_effectivity_interval(platform, http_server
     with pytest.raises(ValidationError):
         platform.history.object_at_time(wid, "admin", "Vehicle/V001",
                                         "not-a-timestamp")
-

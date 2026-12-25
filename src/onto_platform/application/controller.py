@@ -151,19 +151,30 @@ class DriftController:
             "rejected": len(proposal["proposals"]) - len(accepted),
             "converged": verification["ok"],
         }
-        self._ctx.audit_event(actor, workspace_id, "controller.cycle",
-                              workspace_id, cycle)
         from .events import EventLog
 
         events = EventLog(self._ctx)
+        previous_failures = int(state.get("consecutive_failures") or 0)
         consecutive = 0 if verification["ok"] else int(
-            state.get("consecutive_failures") or 0) + 1
+            previous_failures) + 1
         stopped = consecutive >= MAX_CONSECUTIVE_FAILURES
         cycle["consecutive_failures"] = consecutive
         cycle["stopped"] = stopped
+        # The scheduler runs this probe every minute.  A healthy no-op probe
+        # must not write a permanent audit row and outbox event every minute:
+        # those rows bury real user actions and create an endless "unrouted"
+        # backlog.  Still record the transition out of a previous failure so
+        # recovery remains visible.  Proposal/rejection metrics aggregate the
+        # remaining cycle audits unchanged.
+        quiet = (not cycle["proposed"] and verification["ok"]
+                 and previous_failures == 0)
+        if not quiet:
+            self._ctx.audit_event(actor, workspace_id, "controller.cycle",
+                                  workspace_id, cycle)
         if verification["ok"]:
-            events.emit("controller.converged", workspace_id, actor,
-                        "controller", workspace_id, payload=cycle)
+            if not quiet:
+                events.emit("controller.converged", workspace_id, actor,
+                            "controller", workspace_id, payload=cycle)
         else:
             # the controller must not claim success when observation still
             # differs; escalate instead of silently ending the cycle

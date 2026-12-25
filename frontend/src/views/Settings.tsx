@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Plus } from "@phosphor-icons/react";
-import { api, type AuditEvent, type Member, type ResetWorkspaceResult, type Workspace } from "../api";
+import { api, ROUTINE_AUDIT_ACTIONS, type AuditEvent, type Member, type ResetWorkspaceResult, type Workspace } from "../api";
 import { useAction, usePlatform } from "../store";
 import { LlmPicker, LlmTest, LLM_MODE_LABEL } from "../LlmPicker";
 import { Btn, Card, Empty, Loading, PageHead, Select, TableWrap, Tag,
@@ -8,6 +8,7 @@ import { Btn, Card, Empty, Loading, PageHead, Select, TableWrap, Tag,
 import { fmtTime } from "../metrics";
 import { ValueView } from "../components/ValueView";
 import { auditFocusKey } from "../lib/audit";
+import { auditActionLabel } from "../lib/auditLabels";
 
 const TABS = [
   { k: "llm", l: "模型服务" },
@@ -323,7 +324,7 @@ function Health() {
 
       {completeness && wid && (
         <>
-          <h3 className="h4">这个工作空间走到哪一步了</h3>
+          <h2 className="h4">这个工作空间走到哪一步了</h2>
           <div className="chips">
             <span className="chip on">对象类型 {objectTypes.length}</span>
             <span className="chip on">关系类型 {relationTypes.length}</span>
@@ -341,10 +342,14 @@ function Audit() {
   const { wid, toast, params, go } = usePlatform();
   const [limit, setLimit] = useState("30");
   const [fetched, setFetched] = useState("30");
+  const [hideRoutine, setHideRoutine] = useState(true);
   const focus = params.focus || "";
   const load = useLoad(
-    () => (wid ? api.audit(wid, Number(fetched) || 30) : Promise.resolve([] as AuditEvent[])),
-    [wid, fetched],
+    () => (wid ? api.audit(
+      wid, Number(fetched) || 30,
+      hideRoutine ? ROUTINE_AUDIT_ACTIONS : [],
+    ) : Promise.resolve([] as AuditEvent[])),
+    [wid, fetched, hideRoutine],
   );
   const events = load.data || [];
   const focusMatched = !!focus && events.some(entry => auditFocusKey(entry) === focus);
@@ -372,7 +377,17 @@ function Audit() {
                    onChange={e => setLimit(e.target.value)} />
         <Btn type="submit" size="sm" busy={load.loading}>读取最近操作</Btn>
         <Btn type="button" size="sm" variant="subtle" onClick={exportJson} disabled={!events.length}>导出 JSON</Btn>
+        <label className="flow-label">
+          <input type="checkbox" checked={hideRoutine}
+                 onChange={e => setHideRoutine(e.target.checked)} />
+          隐藏系统自动周期
+        </label>
       </form>
+      <p className="muted small">
+        {hideRoutine
+          ? "默认隐藏 controller.cycle 调度周期，保留用户操作与审计证据；取消勾选可查看全部周期。"
+          : "正在显示系统自动周期（controller.cycle）记录。"}
+      </p>
       {!events.length && <Empty title="暂无操作记录" hint="做过定义、同步或执行之后，这里会有痕迹。" />}
       {!!focus && !load.loading && (
         <div className={"banner " + (focusMatched ? "info" : "warn")} data-audit-focus-note>
@@ -394,7 +409,11 @@ function Audit() {
                     className={focus && auditFocusKey(e) === focus ? "row-focus" : undefined}>
                   <td className="nowrap mono">{fmtTime(e.ts)}</td>
                   <td className="nowrap">{e.actor}</td>
-                  <td className="nowrap mono">{e.action}</td>
+                  <td className="nowrap">
+                    <span title={e.action}>{auditActionLabel(e.action)}</span>
+                    {auditActionLabel(e.action) !== e.action
+                      && <div className="muted mono small">{e.action}</div>}
+                  </td>
                   <td className="wrap">{e.target}</td>
                   <td className="wrap"><ValueView value={e.detail || {}} compact /></td>
                 </tr>

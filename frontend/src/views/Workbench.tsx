@@ -16,6 +16,8 @@ import { DataQuality } from "../components/DataQuality";
 import { aggregateSloStatus, deliveryStatus } from "../lib/status";
 import { formatLocal, formatWindow } from "../lib/time";
 import { auditFocusKey } from "../lib/audit";
+import { auditActionLabel, eventTypeLabel } from "../lib/auditLabels";
+import { isExpectedEmptyWorkspaceMessage } from "../lib/emptyWorkspace";
 
 interface Bundle {
   ont: Ontology | null;
@@ -67,7 +69,9 @@ export function Workbench() {
     const safely = async <T,>(label: string, task: Promise<T>, fallback: T): Promise<T> => {
       try { return await task; }
       catch (e) {
-        partialErrors.push(`${label}：${(e as Error).message || String(e)}`);
+        const message = (e as Error).message || String(e);
+        if (!isExpectedEmptyWorkspaceMessage(message))
+          partialErrors.push(`${label}：${message}`);
         return fallback;
       }
     };
@@ -285,6 +289,7 @@ export function Workbench() {
                     </div>
                     <DataQuality
                       quality={b?.metrics?.data_quality}
+                      indicators={b?.metrics?.indicators}
                       windowSeconds={slo?.window_seconds}
                       samples={successIndicator?.samples}
                       minSamples={successIndicator?.min_samples}
@@ -301,9 +306,9 @@ export function Workbench() {
           <Card title="使用驱动" sub="业务方是否真的在用这个语义世界（全时计数，区别于窗口化 SLO 的“运行得好不好”）。"
                 aside={<Btn size="sm" variant="link" onClick={() => go("assistant")}>去提问</Btn>}>
             <div className="bento">
-              <div className="col-4"><Stat label="业务提问" value={bundle.loading ? "…" : fmtNum(b?.metrics?.indicators?.ask_total ?? 0)} foot="intelligence.ask" /></div>
-              <div className="col-4"><Stat label="智能体运行" value={bundle.loading ? "…" : fmtNum(b?.metrics?.indicators?.agent_runs_total ?? 0)} foot="intelligence.agent" /></div>
-              <div className="col-4"><Stat label="能力调用" value={bundle.loading ? "…" : fmtNum(b?.metrics?.indicators?.capability_invocations_total ?? 0)} foot="capability.invoke" /></div>
+              <div className="col-4"><Stat label="业务提问" value={bundle.loading ? "…" : fmtNum(b?.metrics?.indicators?.ask_total ?? 0)} foot={auditActionLabel("intelligence.ask")} /></div>
+              <div className="col-4"><Stat label="智能体运行" value={bundle.loading ? "…" : fmtNum(b?.metrics?.indicators?.agent_runs_total ?? 0)} foot={auditActionLabel("intelligence.agent")} /></div>
+              <div className="col-4"><Stat label="能力调用" value={bundle.loading ? "…" : fmtNum(b?.metrics?.indicators?.capability_invocations_total ?? 0)} foot={auditActionLabel("capability.invoke")} /></div>
             </div>
             {!bundle.loading && !b?.metrics?.indicators?.ask_total && !b?.metrics?.indicators?.agent_runs_total && !b?.metrics?.indicators?.capability_invocations_total && (
               <p className="muted small gap-top">还没有使用记录：去「AI 助手」提一个问题、调用一次能力，或让业务方打开应用，这里就会出现消费方使用量——没有使用的语义世界，价值无法被证明。</p>
@@ -341,7 +346,7 @@ export function Workbench() {
           <div className="bento gap-top">
             <div className="col-6">
               <Card title="下一步" sub="按依赖顺序给出，完成前一步之前，后一步通常没有意义。"
-                    aside={<Tag kind={next.length ? "warn" : "ok"}>{next.length ? `${next.length} 项待办` : "骨架已通"}</Tag>}>
+                    aside={<Tag kind={next.length ? "warn" : "ok"}>{next.length ? `${next.length} 项建议` : "骨架已通"}</Tag>}>
                 {bundle.loading && <Skeleton rows={4} />}
                 {!bundle.loading && next.length === 0 && (
                   <Empty title="主流程已经打通" hint="建议去「对象实例」抽取几条真实记录核对，再在「运行」页看指标与发布。"
@@ -377,7 +382,7 @@ export function Workbench() {
                                 title="在操作记录中定位这条记录"
                                 onClick={() => go("settings", { tab: "audit", focus: auditFocusKey(e) })}>
                           <span className="audit-ts" title={e.ts}>{fmtRelative(e.ts)}</span>
-                          <span><Tag kind="plain">{e.action}</Tag> <span className="muted">{e.target}</span></span>
+                          <span><Tag kind="plain">{auditActionLabel(e.action)}</Tag> <span className="muted">{e.target}</span></span>
                         </button>
                         {objectRef && (
                           <Btn size="sm" variant="subtle" aria-label={`打开对象 ${objectRef}`}
@@ -411,7 +416,7 @@ export function Workbench() {
                               onClick={() => go("operations", { tab: "events" })}>
                         <span className="audit-ts">{fmtRelative(e.ts)}</span>
                         <span>
-                          <span className="mono small">{e.type}</span>
+                          <span className="small" title={e.type}>{eventTypeLabel(e.type)}</span>
                           <StatusBadge status={deliveryStatus(e)} />
                           {(e.attempts ?? 0) > 0 && <span className="muted small">尝试 {e.attempts} 次</span>}
                         </span>
@@ -469,7 +474,7 @@ function RuntimeIndex({ rt, ont }: { rt: RuntimeDescribe; ont: Ontology | null }
         <dt>术语</dt>
         <dd>{Object.keys(ont?.vocabulary || {}).length ? (
           <span className="mono-list">{Object.entries(ont?.vocabulary || {}).slice(0, 8).map(([k, v]) => (
-            <span key={k}><span className="mono">{k}</span> → {String(v)}</span>
+            <span key={k}><span className="mono">{k}</span> → <span className="mono">{v.concept}</span></span>
           ))}</span>
         ) : "–"}</dd>
       </dl>

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Copy, Lightning, PencilSimple, Play, Trash } from "@phosphor-icons/react";
 import {
   api, ApiError, type AuditEvent, type Capability, type CapabilityInput,
-  type InvokeResult, type ObjectEvidence, type Obj,
+  type InvokeResult, type ObjectEvidence, type Obj, type Ontology,
 } from "../api";
 import { useAction, usePlatform } from "../store";
 import {
@@ -13,10 +13,11 @@ import {
 import { StatusBadge } from "../components/StatusBadge";
 import { ValueView } from "../components/ValueView";
 import { executionStatus, isSuccess, isUnknown } from "../lib/status";
-import { contractExampleText, parseContract } from "../lib/contract";
+import { contractExampleFor, parseContract } from "../lib/contract";
 import { newIdempotencyKey } from "../lib/idempotency";
 import { formatLocal } from "../lib/time";
 import { valuePreview } from "../lib/value";
+import { auditActionLabel } from "../lib/auditLabels";
 import {
   buildArgumentPayload, emptyInputDraft, INPUT_TYPE_LABEL, INPUT_TYPES,
   inputToDraft, parseInputDrafts, type InputDraft,
@@ -28,19 +29,59 @@ const HINTS: Record<string, string> = {
   agent: "写一句业务目标。平台会用「观察 → 行动 → 结论」循环去实现，{target} 与 {args} 会被替换成实际对象与参数。需要先在设置里配好模型（或用演示模式）。",
 };
 
-const TEMPLATES: Record<string, string> = {
-  python: `def execute(ctx):
-    obj = ctx.object()                       # 目标对象
-    balance = obj.get("balance") or 0
-    ctx.set(obj.ref, "balance", balance + ctx.args["amount"])
-    return {"balance": balance + ctx.args["amount"]}`,
-  workflow: `[
-  {"kind": "related", "ref": "{{target}}", "relation": "passes", "direction": "in", "as": "vehicles"},
-  {"kind": "count", "list": "{{steps.vehicles}}", "as": "total"},
+function capabilityTemplates(target: string,
+                               onto: Ontology | null | undefined): Record<string, string> {
+  const spec = onto?.objects?.[target];
+  const fields = Object.entries(spec?.properties || {});
+  const numeric = fields.find(([, property]) =>
+    property.type === "number" || property.type === "integer");
+  const text = fields.find(([, property]) => property.type === "string");
+  const relation = Object.entries(onto?.relations || {})
+    .find(([, item]) => item.source === target);
+  let python;
+  if (target && spec && numeric) {
+    python = `def execute(ctx):
+    obj = ctx.object()
+    field = "${numeric[0]}"
+    current = obj.get(field) or 0
+    ctx.set(obj.ref, field, current + ctx.args.get("amount", 0))
+    return {field: current + ctx.args.get("amount", 0)}`;
+  } else if (target && spec && text) {
+    python = `def execute(ctx):
+    obj = ctx.object()
+    field = "${text[0]}"
+    return {"ref": obj.ref, field: obj.get(field)}`;
+  } else {
+    python = `def execute(ctx):
+    obj = ctx.object()
+    return {"ref": obj.ref}`;
+  }
+  const workflow = relation
+    ? `[
+  {"kind": "related", "ref": "{{target}}", "relation": "${relation[0]}", "direction": "out", "as": "related"},
+  {"kind": "count", "list": "{{steps.related}}", "as": "total"},
   {"kind": "set", "name": "report", "value": "共 {{steps.total}} 条关联记录", "as": "output"}
-]`,
-  agent: "检查目标对象当前状态，发现问题给出处置建议。",
-};
+]`
+    : `[
+  {"kind": "get", "ref": "{{target}}", "as": "target"},
+  {"kind": "set", "name": "report", "value": "已读取目标对象", "as": "output"}
+]`;
+  return {
+    python,
+    workflow,
+    agent: "检查目标对象当前状态，发现问题给出处置建议。",
+  };
+}
+
+function capabilityContractField(target: string,
+                                 onto: Ontology | null | undefined) {
+  const fields = Object.entries(onto?.objects?.[target]?.properties || {});
+  const numeric = fields.find(([, property]) =>
+    property.type === "number" || property.type === "integer");
+  if (numeric) return { property: numeric[0], numeric: true };
+  const text = fields.find(([, property]) => property.type === "string");
+  return text ? { property: text[0], numeric: false } : null;
+}
 
 /** 参数契约：名称/类型之外，还能配置必填、枚举、范围与对象引用类型。 */
 function CapabilityInputEditor({ value, onChange, objectTypes }: {
@@ -71,7 +112,7 @@ function CapabilityInputEditor({ value, onChange, objectTypes }: {
           必填
         </label>
         <Btn size="sm" variant="subtle" type="button"
-             aria-label={`删除参数 ${index + 1}`}
+             aria-label={`移除参数 ${index + 1}`}
              onClick={() => onChange(value.filter((_, i) => i !== index))}>
           移除
         </Btn>
@@ -179,7 +220,7 @@ export function CapabilityView() {
                   </div>
                 }>
             {!caps.length && (
-              <Empty title="还没有能力" hint="在右侧用业务语言描述它该做什么，例如「给车辆账户充值」。"
+              <Empty title="还没有能力" hint="在右侧描述它该做什么；先选择作用对象，再声明输入契约和执行方式。"
                      action={<Btn size="sm" variant="subtle" onClick={() => go("ontology")}>先确认对象类型</Btn>} />
             )}
             {!!caps.length && !shown.length && <Empty title="这个状态下没有能力" hint="切换筛选，或新建一个。" />}
@@ -192,7 +233,7 @@ export function CapabilityView() {
                       <tr key={c.id}>
                         <td className="wrap">
                           <b>{c.name}</b>
-                          <div className="muted mono small">{c.target_type}.{c.key}</div>
+                          <div className="muted mono small capability-key">{c.target_type}.{c.key}</div>
                           {c.description && <div className="muted small">{c.description}</div>}
                         </td>
                         <td className="nowrap">{c.target_type}</td>
@@ -228,7 +269,7 @@ export function CapabilityView() {
                             {c.lifecycle==="published" && <Btn size="sm" variant="subtle"
                               onClick={()=>go("application",{tab:"caps",type:c.target_type,cap:c.id})}>挂载到应用</Btn>}
                             <Btn size="sm" variant="subtle"
-                                 aria-label={`克隆能力 ${c.name} 为草稿`}
+                                 aria-label={`克隆为草稿：${c.name}`}
                                  title="复制一份定义成新草稿，原能力保持不变"
                                  onClick={() => setCloning(c)}>
                               <Copy size={12} /> 克隆为草稿
@@ -304,10 +345,19 @@ function EditCapability({ cap, onClose, onSaved }: {
   cap: Capability; onClose: () => void; onSaved: () => void;
 }) {
   const { wid, toast, objectTypes } = usePlatform();
+  const onto = useLoad(
+    () => wid ? api.ontology(wid) : Promise.resolve(null as Ontology | null),
+    [wid]);
   const implKind = String(cap.implementation?.kind || "python");
   const [name, setName] = useState(cap.name);
   const [key, setKey] = useState(cap.key);
   const [target, setTarget] = useState(cap.target_type);
+  const templates = useMemo(() => capabilityTemplates(target, onto.data),
+    [target, onto.data]);
+  const contractExample = useMemo(() => {
+    const example = capabilityContractField(target, onto.data);
+    return contractExampleFor(example?.property, example?.numeric);
+  }, [target, onto.data]);
   const [desc, setDesc] = useState(cap.description || "");
   const [inputs, setInputs] = useState<InputDraft[]>(() =>
     (cap.inputs || []).map(inputToDraft));
@@ -399,7 +449,7 @@ function EditCapability({ cap, onClose, onSaved }: {
         </p>
       )}
       <Field label="一句话说明">
-        <TextInput value={desc} placeholder="给车辆账户充值" onChange={e => setDesc(e.target.value)} disabled={running} />
+        <TextInput value={desc} placeholder="说明动作的结果和影响" onChange={e => setDesc(e.target.value)} disabled={running} />
       </Field>
       <Field label="参数" top hint="执行时会按这里生成输入表单；必填项未填写时不能提交。">
         <CapabilityInputEditor value={inputs} onChange={setInputs} objectTypes={objectTypes}/>
@@ -429,8 +479,8 @@ function EditCapability({ cap, onClose, onSaved }: {
       <JsonField label="执行契约（可选）" value={contract} onChange={setContract} rows={6}
                  hint='描述执行前后的世界状态，不是参数 JSON Schema。顶层键：preconditions / postconditions / effects / idempotent / compensate；留空表示不声明。' />
       <div className="btn-row">
-        <Btn size="sm" variant="subtle" type="button" onClick={() => setImpl(TEMPLATES[kind] || "")}>填入示例</Btn>
-        <Btn size="sm" variant="subtle" type="button" onClick={() => setContract(contractExampleText())}>填入契约示例</Btn>
+        <Btn size="sm" variant="subtle" type="button" onClick={() => setImpl(templates[kind] || "")}>填入示例</Btn>
+        <Btn size="sm" variant="subtle" type="button" onClick={() => setContract(contractExample)}>填入契约示例</Btn>
       </div>
     </Drawer>
   );
@@ -485,9 +535,18 @@ function CloneCapability({ cap, onClose, onSaved }: {
 function CreateCapability({ onDone }: { onDone: () => void }) {
   const { wid, toast, refreshRuntime, objectTypes } = usePlatform();
   const { params } = usePlatform();
+  const onto = useLoad(
+    () => wid ? api.ontology(wid) : Promise.resolve(null as Ontology | null),
+    [wid]);
   const [key, setKey] = useState("");
   const [name, setName] = useState("");
   const [target, setTarget] = useState(params.type || "");
+  const templates = useMemo(() => capabilityTemplates(target, onto.data),
+    [target, onto.data]);
+  const contractExample = useMemo(() => {
+    const example = capabilityContractField(target, onto.data);
+    return contractExampleFor(example?.property, example?.numeric);
+  }, [target, onto.data]);
   const [desc, setDesc] = useState("");
   const [kind, setKind] = useState("python");
   const [impl, setImpl] = useState("");
@@ -546,11 +605,11 @@ function CreateCapability({ onDone }: { onDone: () => void }) {
       {open && (
         <div className="aside-body">
           <form className="panel-form" onSubmit={e => { e.preventDefault(); void run(); }}>
-            <Field label="业务名称" hint="业务人员看到的名字，例如「车辆充值」。">
-              <TextInput value={name} placeholder="车辆充值" onChange={e => setName(e.target.value)} />
+            <Field label="业务名称" hint="业务人员看到的名字，例如「更新对象状态」。">
+              <TextInput value={name} placeholder="更新对象状态" onChange={e => setName(e.target.value)} />
             </Field>
-            <Field label="标识" hint="英文短词，用于内部引用，例如 recharge。">
-              <TextInput value={key} placeholder="recharge" onChange={e => setKey(e.target.value)} />
+            <Field label="标识" hint="英文短词，用于内部引用，例如 update_status。">
+              <TextInput value={key} placeholder="update_status" onChange={e => setKey(e.target.value)} />
             </Field>
             <Field label="作用对象">
               <Select value={target} onChange={e => setTarget(e.target.value)}>
@@ -558,7 +617,7 @@ function CreateCapability({ onDone }: { onDone: () => void }) {
                 {objectTypes.map(t => <option key={t} value={t}>{t}</option>)}
               </Select>
             </Field>
-            <Field label="一句话说明"><TextInput value={desc} placeholder="给车辆账户充值" onChange={e => setDesc(e.target.value)} /></Field>
+            <Field label="一句话说明"><TextInput value={desc} placeholder="说明动作的结果和影响" onChange={e => setDesc(e.target.value)} /></Field>
             <Field label="参数" top hint="执行时会按这里生成输入表单；必填项未填写时不能提交。">
               <CapabilityInputEditor value={inputs} onChange={setInputs} objectTypes={objectTypes}/>
             </Field>
@@ -570,7 +629,7 @@ function CreateCapability({ onDone }: { onDone: () => void }) {
               </Select>
             </Field>
             <Field label="怎么实现">
-              <Select value={kind} onChange={e => { setKind(e.target.value); setImpl(TEMPLATES[e.target.value] || ""); }}>
+              <Select value={kind} onChange={e => { setKind(e.target.value); setImpl(templates[e.target.value] || ""); }}>
                 <option value="python">脚本（Python）</option>
                 <option value="workflow">编排（步骤）</option>
                 <option value="agent">智能目标</option>
@@ -582,8 +641,8 @@ function CreateCapability({ onDone }: { onDone: () => void }) {
                        hint='描述执行前后世界状态，不是参数 JSON Schema。顶层键：preconditions / postconditions / effects / idempotent / compensate。' />
             <div className="btn-row">
               <Btn type="submit" busy={running}><Lightning size={14} /> 创建能力</Btn>
-              <Btn variant="subtle" type="button" onClick={() => setImpl(TEMPLATES[kind])}>填入示例</Btn>
-              <Btn variant="subtle" type="button" onClick={() => setContract(contractExampleText())}>填入契约示例</Btn>
+              <Btn variant="subtle" type="button" onClick={() => setImpl(templates[kind] || "")}>填入示例</Btn>
+              <Btn variant="subtle" type="button" onClick={() => setContract(contractExample)}>填入契约示例</Btn>
             </div>
           </form>
         </div>
@@ -962,7 +1021,7 @@ function RunDrawer({ cap, onClose }: { cap: Capability; onClose: () => void }) {
           )}
 
           {status === "contract_failed" && (
-            <div className="banner err">
+            <div className="banner err" role="alert">
               契约未通过：运行时返回了成功结果，但后置条件不成立。这次执行按失败处理，不能对外说状态已按预期改变。
             </div>
           )}
@@ -1107,7 +1166,7 @@ function ExecutionAudit({ entries, loading, error, onOpen }: {
       data-audit-execution={String(entry.detail?.execution_id ?? "")}>
       <div className="audit-row">
         <span className="audit-ts">{formatLocal(entry.ts)}</span>
-        <span><Tag kind="plain">{entry.action}</Tag> <b>{entry.actor}</b> · {entry.target}</span>
+        <span><Tag kind="plain">{auditActionLabel(entry.action)}</Tag> <b>{entry.actor}</b> · {entry.target}</span>
       </div>
       <ValueView value={entry.detail || {}} compact/>
     </div>)}

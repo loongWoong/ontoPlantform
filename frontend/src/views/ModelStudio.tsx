@@ -87,7 +87,7 @@ export function ModelStudio({ont,selected,onSelect,edit,relation,term,create}:{
       <div className="subtabs" role="tablist" aria-label="对象详情">{tabs.map(([key,n])=>
         <button role="tab" key={key} aria-selected={tab===key} onClick={()=>setTab(key)}>{key} <small>{key==="引用"&&!data?"–":n}</small></button>)}</div>
       {tab==="属性"&&<TableWrap><table><thead><tr><th>属性标识</th><th>类型</th><th>单位</th><th>约束与默认值</th></tr></thead>
-        <tbody>{fields.map(([name,p])=><tr key={name}><td className="wrap"><b>{name}</b> {obj.identity?.includes(name)&&<Key aria-label="身份键"/>}
+        <tbody>{fields.map(([name,p])=><tr key={name}><td className="wrap model-prop-name"><b>{name}</b> {obj.identity?.includes(name)&&<Key aria-label="身份键"/>}
           {p.description&&<div className="muted small">{p.description}</div>}</td>
           <td><code>{p.type}</code></td><td>{p.unit||"—"}</td><td className="wrap">{facets(p)||"—"}</td></tr>)}</tbody></table></TableWrap>}
       {tab==="关系"&&edges.map(e=>{

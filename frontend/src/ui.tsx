@@ -1,7 +1,7 @@
 /** 展示原语：所有页面的排版、间距、表单、表格、抽屉都只用这里的组件。
  *  视觉规则：1px 结构线、无渐变、无重阴影、标签常驻、表格永远可横滚。 */
 import {
-  Children, cloneElement, isValidElement, useEffect, useRef, useState,
+  Children, cloneElement, isValidElement, useEffect, useId, useRef, useState,
   type ReactElement, type ReactNode, type SelectHTMLAttributes,
   type InputHTMLAttributes, type TextareaHTMLAttributes, type ButtonHTMLAttributes,
 } from "react";
@@ -9,6 +9,7 @@ import { Check, Copy, WarningCircle } from "@phosphor-icons/react";
 import type { AgentStep, Obj, PropertySpec } from "./api";
 import { usePlatform } from "./store";
 import { ValueView } from "./components/ValueView";
+import { isTopModal } from "./lib/modal";
 
 /* ---------------- 数据加载 ---------------- */
 export function useLoad<T>(loader: () => Promise<T>, deps: unknown[], label = "加载中") {
@@ -134,28 +135,46 @@ export function Meter({ value, max = 1, tone }: {
 
 /* ---------------- 表单 ---------------- */
 /** 控件没写 aria-label 时，用字段标签兜底 –– 屏幕阅读器与探针都只认常驻标签。 */
-function labelControls(children: ReactNode, label: string): ReactNode {
-  if (!label) return children;
-  return Children.map(children, (c: ReactNode) => {
+function labelControls(children: ReactNode, label: string, autoId: string,
+                        describedBy = "", invalid = false) {
+  let firstId: string | undefined;
+  const content = Children.map(children, (c: ReactNode, index) => {
     if (!isValidElement(c)) return c;
     const el = c as ReactElement<Record<string, unknown>>;
     const p = el.props || {};
-    if (p["aria-label"] || p.id) return c;
-    if (el.type === TextInput || el.type === Select || el.type === Area)
-      return cloneElement(el, { "aria-label": label } as Record<string, unknown>);
-    return c;
+    if (el.type !== TextInput && el.type !== Select && el.type !== Area) return c;
+    const props: Record<string, unknown> = {};
+    if (!p["aria-label"] && label) props["aria-label"] = label;
+    if (!p.id) props.id = index === 0 ? autoId : `${autoId}-${index}`;
+    if (describedBy) {
+      props["aria-describedby"] = [p["aria-describedby"], describedBy]
+        .filter(Boolean).join(" ");
+    }
+    if (invalid && p["aria-invalid"] === undefined) props["aria-invalid"] = true;
+    const id = p.id || props.id;
+    if (!firstId && typeof id === "string") firstId = id;
+    return Object.keys(props).length ? cloneElement(el, props) : c;
   });
+  return { content, firstId };
 }
 
 export function Field({ label, hint, error, children, top }: {
   label: ReactNode; hint?: ReactNode; error?: ReactNode; children: ReactNode; top?: boolean;
 }) {
+  const autoId = useId();
+  const labelText = typeof label === "string" ? label : "";
+  const hintId = `${autoId}-hint`;
+  const errorId = `${autoId}-error`;
+  const describedBy = [hint ? hintId : "", error ? errorId : ""]
+    .filter(Boolean).join(" ");
+  const { content, firstId } = labelControls(
+    children, labelText, autoId, describedBy, !!error);
   return (
     <div className={"field" + (top ? " field-top" : "")}>
-      <label>{label}</label>
-      <div className="field-ctl">{labelControls(children, typeof label === "string" ? label : "")}</div>
-      {error && <span className="field-error">{error}</span>}
-      {hint && <span className="field-hint">{hint}</span>}
+      <label htmlFor={firstId}>{label}</label>
+      <div className="field-ctl">{content}</div>
+      {error && <span id={errorId} className="field-error" role="alert">{error}</span>}
+      {hint && <span id={hintId} className="field-hint">{hint}</span>}
     </div>
   );
 }
@@ -175,7 +194,8 @@ export function Btn({ variant = "primary", size = "md", busy, children, ...rest 
     size === "sm" && "sm",
   ].filter(Boolean).join(" ");
   return (
-    <button type="button" className={cls} {...rest} disabled={rest.disabled || busy}>
+    <button type="button" className={cls} {...rest} disabled={rest.disabled || busy}
+            aria-busy={busy || undefined}>
       {busy ? "处理中…" : children}
     </button>
   );
@@ -233,12 +253,14 @@ export function Skeleton({ rows = 3 }: { rows?: number }) {
   );
 }
 
-export function ErrorNote({ text, onRetry }: { text: string; onRetry?: () => void }) {
+export function ErrorNote({ text, onRetry, retryLabel = "重试", tone = "err" }: {
+  text: string; onRetry?: () => void; retryLabel?: string; tone?: "err" | "warn";
+}) {
   return (
-    <div className="banner err">
+    <div className={`banner ${tone}`} role={tone === "err" ? "alert" : "status"}>
       <WarningCircle size={14} weight="bold" className="inline-icon" aria-hidden="true" />
       {text}
-      {onRetry && <button type="button" className="link" onClick={onRetry}>重试</button>}
+      {onRetry && <button type="button" className="link" onClick={onRetry}>{retryLabel}</button>}
     </div>
   );
 }
@@ -312,22 +334,93 @@ export function ObjectTable({ objects, onOpen }: { objects: Obj[]; onOpen?: (ref
 export function Drawer({ title, sub, onClose, children, wide, footer }: {
   title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode;
 }) {
+  const { confirm } = usePlatform();
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const dirtyRef = useRef(false);
+  const closeRef = useRef<() => void>(() => {});
+  const requestClose = () => {
+    if (!dirtyRef.current) { onClose(); return; }
+    confirm({
+      title: "放弃未保存的修改？",
+      body: <p className="muted">关闭后，当前表单里尚未保存的内容会丢失。</p>,
+      confirmText: "放弃修改",
+      danger: true,
+      run: async () => { onClose(); },
+    });
+  };
+  closeRef.current = requestClose;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const previousFocus = document.activeElement instanceof HTMLElement
+      ? document.activeElement : null;
+    const root = dialogRef.current;
+    const modalRoot = root?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
+    const snapshot = () => root ? Array.from(root.querySelectorAll<
+      HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+    >('input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled])'))
+      .map(el => el instanceof HTMLInputElement
+        && (el.type === "checkbox" || el.type === "radio")
+        ? String(el.checked) : el.value).join("\u001f") : "";
+    const initial = snapshot();
+    const onEdit = () => { dirtyRef.current = snapshot() !== initial; };
+    const body = root?.querySelector<HTMLElement>(".drawer-body");
+    const onBodyClick = (e: Event) => {
+      if (!(e.target instanceof Element) || !e.target.closest("button")) return;
+      window.setTimeout(() => {
+        if (root?.isConnected) dirtyRef.current = snapshot() !== initial;
+      }, 0);
+    };
+    const focusables = () => root ? Array.from(root.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), ' +
+      'select:not([disabled]), textarea:not([disabled]), ' +
+      '[tabindex]:not([tabindex="-1"])'
+    )).filter(el => el.offsetParent !== null) : [];
+    (focusables()[0] || root)?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (!isTopModal(modalRoot)) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      const items = focusables();
+      if (e.key !== "Tab" || !items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !root?.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !root?.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
     window.addEventListener("keydown", onKey);
+    root?.addEventListener("input", onEdit);
+    root?.addEventListener("change", onEdit);
+    body?.addEventListener("click", onBodyClick);
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = previous; };
-  }, [onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      root?.removeEventListener("input", onEdit);
+      root?.removeEventListener("change", onEdit);
+      body?.removeEventListener("click", onBodyClick);
+      document.body.style.overflow = previous;
+      previousFocus?.focus?.();
+    };
+  }, []);
   return (
-    <div className="scrim" role="dialog" aria-modal="true" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={"drawer" + (wide ? " wide" : "")}>
+    <div className="scrim" role="dialog" aria-modal="true" aria-labelledby={titleId}
+         onClick={e => { if (e.target === e.currentTarget) requestClose(); }}>
+      <div ref={dialogRef} tabIndex={-1} className={"drawer" + (wide ? " wide" : "")}>
         <div className="drawer-head">
           <div className="grow">
-            <h2>{title}</h2>
+            <h2 id={titleId}>{title}</h2>
             {sub && <div className="muted">{sub}</div>}
           </div>
-          <button type="button" className="subtle sm" onClick={onClose}>关闭</button>
+          <button type="button" className="subtle sm" onClick={requestClose}>关闭</button>
         </div>
         <div className="drawer-body">{children}</div>
         {footer && <div className="drawer-foot">{footer}</div>}
@@ -413,7 +506,7 @@ export const FILTER_OPS = [
   { v: "in", label: "属于" },
 ];
 export interface FilterRow { prop: string; op: string; value: string }
-export function FilterRowEditor({ rows, onChange, properties, propPh = "属性名，如 balance" }: {
+export function FilterRowEditor({ rows, onChange, properties, propPh = "属性名" }: {
   rows: FilterRow[]; onChange: (r: FilterRow[]) => void; propPh?: string; properties?:Record<string, PropertySpec>;
 }) {
   const set = (i: number, patch: Partial<FilterRow>) =>

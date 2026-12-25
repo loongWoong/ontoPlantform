@@ -1008,7 +1008,28 @@ class ListProjections:
 
     def __call__(self, workspace_id: str, actor: str) -> list[dict]:
         self._ctx.require(actor, workspace_id, "viewer")
-        return self._ctx.repo.list("projection", workspace_id)
+        rows = self._ctx.repo.list("projection", workspace_id)
+        runs: dict[str, list[dict]] = {}
+        for run in self._ctx.repo.list("projection_run", workspace_id):
+            runs.setdefault(str(run.get("projection_id") or ""), []).append(run)
+        result = []
+        for row in rows:
+            own_runs = runs.get(str(row.get("id") or ""), [])
+            if not own_runs:
+                result.append(row)
+                continue
+            last_check = max(
+                (run.get("checked_at") or run.get("finished_at") or ""
+                 for run in own_runs), default="") or None
+            last_change = max(
+                (run.get("finished_at") or "" for run in own_runs
+                 if run.get("status") == "succeeded"
+                 or run.get("run_status") == "succeeded"), default="") or None
+            result.append({
+                **row, "last_check_at": last_check,
+                "last_change_at": last_change,
+            })
+        return result
 
 
 class DeleteDataSource:

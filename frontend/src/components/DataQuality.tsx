@@ -19,7 +19,7 @@ export interface DataQualityFacts {
   last_change_at?: string | null;
 }
 
-export function DataQuality({ quality, windowSeconds, samples, minSamples, status, reason, compact = false }: {
+export function DataQuality({ quality, windowSeconds, samples, minSamples, status, reason, compact = false, indicators }: {
   quality?: DataQualityFacts | null;
   windowSeconds?: number | null;
   samples?: number | null;
@@ -27,8 +27,11 @@ export function DataQuality({ quality, windowSeconds, samples, minSamples, statu
   status?: string | null;
   reason?: string | null;
   compact?: boolean;
+  indicators?: Record<string, number | null>;
 }) {
   const q = quality || {};
+  const eventsUnrouted = q.events_unrouted ?? indicators?.events_unrouted;
+  const eventsDead = q.events_dead_lettered ?? indicators?.events_dead_lettered;
   const sampleCount = samples ?? q.samples ?? null;
   const min = minSamples ?? q.min_samples ?? null;
   const effectiveState = status ?? q.status ?? ((sampleCount ?? 0) > 0 ? "ok" : "no_data");
@@ -82,8 +85,8 @@ export function DataQuality({ quality, windowSeconds, samples, minSamples, statu
         <div className="kv-pair">
           <dt>投递异常</dt>
           <dd>
-            {known(q.events_unrouted) || known(q.events_dead_lettered)
-              ? <>未路由 {known(q.events_unrouted) ? q.events_unrouted : "未返回"} · 死信 {known(q.events_dead_lettered) ? q.events_dead_lettered : "未返回"}</>
+            {known(eventsUnrouted) || known(eventsDead)
+              ? <>未路由 {known(eventsUnrouted) ? eventsUnrouted : "未返回"} · 死信 {known(eventsDead) ? eventsDead : "未返回"}</>
               : missing}
           </dd>
         </div>

@@ -213,7 +213,7 @@ class EvaluateObjective:
             "deviation": round(deviation, 6) if deviation is not None else None,
             "ok": ok,
             "available": available,
-            "reason": None if available else "no samples in the window",
+            "reason": None if available else "评估窗口内没有样本",
             "window_seconds": window,
             "samples": objective.get("samples") or [],
             "todo": None,

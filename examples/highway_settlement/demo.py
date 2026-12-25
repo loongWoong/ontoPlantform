@@ -62,58 +62,58 @@ SETTLEMENT_SCAN = {
 # ---------------------------------------------------------------------------
 
 OPERATORS = [
-    {"oid": "OP-SD", "name": "山东高速", "region": "山东"},
-    {"oid": "OP-JT", "name": "交通投资", "region": "山东"},
-    {"oid": "OP-QD", "name": "青岛高速", "region": "青岛"},
+    {"oid": "OP-SD", "name": "山东高速集团有限公司", "region": "山东省济南市"},
+    {"oid": "OP-JT", "name": "山东交通投资集团有限公司", "region": "山东省济南市"},
+    {"oid": "OP-QD", "name": "青岛高速集团有限公司", "region": "山东省青岛市"},
 ]
 
 SECTIONS = [
-    {"sid": "SEC-A", "name": "济青北段", "operator_id": "OP-SD", "length_km": 30, "rate_per_km": 0.50},
-    {"sid": "SEC-B", "name": "济南绕城", "operator_id": "OP-SD", "length_km": 25, "rate_per_km": 0.60},
-    {"sid": "SEC-C", "name": "济青南段", "operator_id": "OP-JT", "length_km": 40, "rate_per_km": 0.45},
-    {"sid": "SEC-D", "name": "青岛环湾", "operator_id": "OP-QD", "length_km": 20, "rate_per_km": 0.55},
+    {"sid": "SEC-A", "name": "济青高速北段", "operator_id": "OP-SD", "length_km": 30, "rate_per_km": 0.50},
+    {"sid": "SEC-B", "name": "济南绕城高速西线", "operator_id": "OP-SD", "length_km": 25, "rate_per_km": 0.60},
+    {"sid": "SEC-C", "name": "济青高速南段", "operator_id": "OP-JT", "length_km": 40, "rate_per_km": 0.45},
+    {"sid": "SEC-D", "name": "青岛环湾高速", "operator_id": "OP-QD", "length_km": 20, "rate_per_km": 0.55},
     {"sid": "SEC-E", "name": "胶州湾连接线", "operator_id": "OP-JT", "length_km": 15, "rate_per_km": 0.70},
 ]
 
 GANTRY = [
-    {"gid": "G-A1", "name": "济青北-入口", "section_id": "SEC-A"},
-    {"gid": "G-A2", "name": "济青北-出口", "section_id": "SEC-A"},
-    {"gid": "G-B1", "name": "绕城-西", "section_id": "SEC-B"},
-    {"gid": "G-B2", "name": "绕城-东", "section_id": "SEC-B"},
-    {"gid": "G-C1", "name": "济青南-入口", "section_id": "SEC-C"},
-    {"gid": "G-C2", "name": "济青南-出口", "section_id": "SEC-C"},
-    {"gid": "G-D1", "name": "环湾-北", "section_id": "SEC-D"},
-    {"gid": "G-D2", "name": "环湾-南", "section_id": "SEC-D"},
-    {"gid": "G-E1", "name": "胶州湾-西", "section_id": "SEC-E"},
-    {"gid": "G-E2", "name": "胶州湾-东", "section_id": "SEC-E"},
+    {"gid": "G-A1", "name": "济青高速北段入口门架", "section_id": "SEC-A"},
+    {"gid": "G-A2", "name": "济青高速北段出口门架", "section_id": "SEC-A"},
+    {"gid": "G-B1", "name": "济南绕城高速西线入口门架", "section_id": "SEC-B"},
+    {"gid": "G-B2", "name": "济南绕城高速西线出口门架", "section_id": "SEC-B"},
+    {"gid": "G-C1", "name": "济青高速南段入口门架", "section_id": "SEC-C"},
+    {"gid": "G-C2", "name": "济青高速南段出口门架", "section_id": "SEC-C"},
+    {"gid": "G-D1", "name": "青岛环湾高速北段门架", "section_id": "SEC-D"},
+    {"gid": "G-D2", "name": "青岛环湾高速南段门架", "section_id": "SEC-D"},
+    {"gid": "G-E1", "name": "胶州湾连接线西向东门架", "section_id": "SEC-E"},
+    {"gid": "G-E2", "name": "胶州湾连接线东向西门架", "section_id": "SEC-E"},
 ]
 
 VEHICLES = [
     {"plate": "鲁A12345", "type": "客车", "owner_type": "个人"},
     {"plate": "鲁B67890", "type": "货车", "owner_type": "企业"},
-    {"plate": "鲁C·00001", "type": "客车", "owner_type": "个人"},
-    {"plate": "鲁A88888", "type": "货车", "owner_type": "企业"},
-    {"plate": "鲁B12321", "type": "客车", "owner_type": "个人"},
+    {"plate": "鲁C7N216", "type": "客车", "owner_type": "个人"},
+    {"plate": "鲁A9K365", "type": "货车", "owner_type": "企业"},
+    {"plate": "鲁B6T381", "type": "客车", "owner_type": "个人"},
 ]
 
 # 每条通行记录经过的路段序列（决定清分去向）
 ROUTES = [
     {"pid": "P001", "plate": "鲁A12345", "entry": "G-A1", "exit": "G-E2",
-     "sections": ["SEC-A", "SEC-C", "SEC-E"], "ts": "2026-11-01T08:15:00"},
+     "sections": ["SEC-A", "SEC-C", "SEC-E"], "ts": "2026-11-01T07:48:23"},
     {"pid": "P002", "plate": "鲁B67890", "entry": "G-B1", "exit": "G-D2",
-     "sections": ["SEC-B", "SEC-C", "SEC-D"], "ts": "2026-11-01T09:30:00"},
-    {"pid": "P003", "plate": "鲁C·00001", "entry": "G-A1", "exit": "G-A2",
-     "sections": ["SEC-A"], "ts": "2026-11-02T10:00:00"},
-    {"pid": "P004", "plate": "鲁A88888", "entry": "G-C1", "exit": "G-E2",
-     "sections": ["SEC-C", "SEC-E"], "ts": "2026-11-02T11:20:00"},
-    {"pid": "P005", "plate": "鲁B12321", "entry": "G-D1", "exit": "G-D2",
-     "sections": ["SEC-D"], "ts": "2026-11-03T07:45:00"},
+     "sections": ["SEC-B", "SEC-C", "SEC-D"], "ts": "2026-11-01T09:12:47"},
+    {"pid": "P003", "plate": "鲁C7N216", "entry": "G-A1", "exit": "G-A2",
+     "sections": ["SEC-A"], "ts": "2026-11-02T10:26:08"},
+    {"pid": "P004", "plate": "鲁A9K365", "entry": "G-C1", "exit": "G-E2",
+     "sections": ["SEC-C", "SEC-E"], "ts": "2026-11-02T11:53:41"},
+    {"pid": "P005", "plate": "鲁B6T381", "entry": "G-D1", "exit": "G-D2",
+     "sections": ["SEC-D"], "ts": "2026-11-03T07:32:16"},
     {"pid": "P006", "plate": "鲁A12345", "entry": "G-A1", "exit": "G-C2",
-     "sections": ["SEC-A", "SEC-B", "SEC-C"], "ts": "2026-11-03T12:10:00"},
+     "sections": ["SEC-A", "SEC-B", "SEC-C"], "ts": "2026-11-03T12:18:52"},
     {"pid": "P007", "plate": "鲁B67890", "entry": "G-E1", "exit": "G-E2",
-     "sections": ["SEC-E"], "ts": "2026-11-04T15:30:00"},
-    {"pid": "P008", "plate": "鲁C·00001", "entry": "G-B1", "exit": "G-D2",
-     "sections": ["SEC-B", "SEC-C", "SEC-D"], "ts": "2026-11-04T16:05:00"},
+     "sections": ["SEC-E"], "ts": "2026-11-04T15:06:37"},
+    {"pid": "P008", "plate": "鲁C7N216", "entry": "G-B1", "exit": "G-D2",
+     "sections": ["SEC-B", "SEC-C", "SEC-D"], "ts": "2026-11-04T16:41:19"},
 ]
 
 TERMS = [
@@ -189,32 +189,37 @@ OBJECT_MAPPINGS = [
     {"asset": "sections", "object_type": "Section", "id_field": "sid",
      "fields": [{"source_field": "name", "property": "name"},
                 {"source_field": "operator_id", "property": "operator_id"},
-                {"source_field": "length_km", "property": "length_km"},
-                {"source_field": "rate_per_km", "property": "rate_per_km"}]},
+                {"source_field": "length_km", "property": "length_km",
+                 "unit": "公里"},
+                {"source_field": "rate_per_km", "property": "rate_per_km",
+                 "unit": "元/车公里"}]},
     {"asset": "gantries", "object_type": "Gantry", "id_field": "gid",
      "fields": [{"source_field": "name", "property": "name"},
                 {"source_field": "section_id", "property": "section_id"}]},
     {"asset": "vehicles", "object_type": "Vehicle", "id_field": "plate",
-     "fields": [{"source_field": "type", "property": "type"},
+     "fields": [{"source_field": "plate", "property": "plate"},
+                {"source_field": "type", "property": "type"},
                 {"source_field": "owner_type", "property": "owner_type"}]},
     {"asset": "passes", "object_type": "PassRecord", "id_field": "pid",
      "fields": [{"source_field": "plate", "property": "plate"},
                 {"source_field": "entry_gantry", "property": "entry_gantry"},
                 {"source_field": "exit_gantry", "property": "exit_gantry"},
-                {"source_field": "fee", "property": "fee"},
+                {"source_field": "fee", "property": "fee", "unit": "元"},
                 {"source_field": "ts", "property": "ts"}]},
     {"asset": "splits", "object_type": "SplitResult", "id_field": "id",
      "fields": [{"source_field": "pass_id", "property": "pass_id"},
                 {"source_field": "section_id", "property": "section_id"},
                 {"source_field": "operator_id", "property": "operator_id"},
-                {"source_field": "amount", "property": "amount"},
+                {"source_field": "amount", "property": "amount", "unit": "元"},
                 {"source_field": "basis", "property": "basis"}]},
     {"asset": "settlements", "object_type": "Settlement", "id_field": "id",
      "fields": [{"source_field": "operator_id", "property": "operator_id"},
                 {"source_field": "period", "property": "period"},
-                {"source_field": "payable", "property": "payable"},
-                {"source_field": "receivable", "property": "receivable"},
-                {"source_field": "net_amount", "property": "net_amount"},
+                {"source_field": "payable", "property": "payable", "unit": "元"},
+                {"source_field": "receivable", "property": "receivable",
+                 "unit": "元"},
+                {"source_field": "net_amount", "property": "net_amount",
+                 "unit": "元"},
                 {"source_field": "status", "property": "status"}]},
 ]
 
@@ -250,39 +255,68 @@ def publish_schema(platform, wid):
                                description="高速清分结算本体")
     objects = [
         ("Operator", "运营单位", [
-            {"name": "name", "type": "string"},
-            {"name": "region", "type": "string"},
-            {"name": "last_report", "type": "string"}]),
+            {"name": "name", "type": "string",
+             "description": "运营单位全称（工商登记名称）"},
+            {"name": "region", "type": "string",
+             "description": "注册地（省、市）"},
+            {"name": "last_report", "type": "string",
+             "description": "最近一次结算扫描生成的报告"}]),
         ("Section", "收费路段", [
-            {"name": "name", "type": "string"},
-            {"name": "operator_id", "type": "string"},
-            {"name": "length_km", "type": "number"},
-            {"name": "rate_per_km", "type": "number"}]),
+            {"name": "name", "type": "string", "description": "收费路段名称"},
+            {"name": "operator_id", "type": "string",
+             "description": "所属运营单位编号"},
+            {"name": "length_km", "type": "number",
+             "description": "路段里程（公里）", "unit": "公里", "minimum": 0},
+            {"name": "rate_per_km", "type": "number",
+             "description": "差异化收费标准（元/车公里）",
+             "unit": "元/车公里", "minimum": 0}]),
         ("Gantry", "ETC 门架", [
-            {"name": "name", "type": "string"},
-            {"name": "section_id", "type": "string"}]),
+            {"name": "name", "type": "string", "description": "ETC 门架名称"},
+            {"name": "section_id", "type": "string",
+             "description": "所属收费路段编号"}]),
         ("Vehicle", "车辆", [
-            {"name": "type", "type": "string"},
-            {"name": "owner_type", "type": "string"}]),
+            {"name": "plate", "type": "string",
+             "description": "号牌号码（不含间隔点）", "required": True},
+            {"name": "type", "type": "string",
+             "description": "车辆类型：客车/货车", "enum": ["客车", "货车"]},
+            {"name": "owner_type", "type": "string",
+             "description": "所有人类型：个人/企业", "enum": ["个人", "企业"]}]),
         ("PassRecord", "通行记录", [
-            {"name": "plate", "type": "string"},
-            {"name": "entry_gantry", "type": "string"},
-            {"name": "exit_gantry", "type": "string"},
-            {"name": "fee", "type": "number"},
-            {"name": "ts", "type": "string"}]),
+            {"name": "plate", "type": "string",
+             "description": "车牌号（对应 Vehicle 的号牌号码）"},
+            {"name": "entry_gantry", "type": "string",
+             "description": "入口门架编号"},
+            {"name": "exit_gantry", "type": "string",
+             "description": "出口门架编号"},
+            {"name": "fee", "type": "number", "description": "本次通行费",
+             "unit": "元", "minimum": 0},
+            {"name": "ts", "type": "datetime",
+             "description": "通行时间（含时分的本地时间）"}]),
         ("SplitResult", "清分结果", [
-            {"name": "pass_id", "type": "string"},
-            {"name": "section_id", "type": "string"},
-            {"name": "operator_id", "type": "string"},
-            {"name": "amount", "type": "number"},
-            {"name": "basis", "type": "string"}]),
+            {"name": "pass_id", "type": "string",
+             "description": "来源通行记录编号"},
+            {"name": "section_id", "type": "string",
+             "description": "清分路段编号"},
+            {"name": "operator_id", "type": "string",
+             "description": "收款运营单位编号"},
+            {"name": "amount", "type": "number", "description": "清分金额",
+             "unit": "元", "minimum": 0},
+            {"name": "basis", "type": "string",
+             "description": "清分依据（里程×费率）"}]),
         ("Settlement", "结算单", [
-            {"name": "operator_id", "type": "string"},
-            {"name": "period", "type": "string"},
-            {"name": "payable", "type": "number"},
-            {"name": "receivable", "type": "number"},
-            {"name": "net_amount", "type": "number"},
-            {"name": "status", "type": "string"}]),
+            {"name": "operator_id", "type": "string",
+             "description": "结算运营单位编号"},
+            {"name": "period", "type": "string",
+             "description": "结算账期（YYYY-MM）"},
+            {"name": "payable", "type": "number", "description": "应付金额",
+             "unit": "元", "minimum": 0},
+            {"name": "receivable", "type": "number", "description": "应收金额",
+             "unit": "元", "minimum": 0},
+            {"name": "net_amount", "type": "number",
+             "description": "应付减应收后的净额", "unit": "元"},
+            {"name": "status", "type": "string",
+             "description": "结算状态：pending/settled",
+             "enum": ["pending", "settled"]}]),
     ]
     for name, desc, props in objects:
         platform.ontologies.upsert_object(wid, "admin", name, properties=props,
@@ -305,6 +339,7 @@ def publish_schema(platform, wid):
           f"校验：{'通过' if not problems else problems}")
     platform.ontologies.publish(wid, "admin")
     print("已发布 → Kernel Schema")
+    return objects
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -346,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
     platform.workspaces.add_member(wid, "auditor", "viewer", "admin")
     print(f"workspace: {ws['name']} ({wid})  成员: admin(owner) settlement(editor) auditor(viewer)")
 
-    publish_schema(platform, wid)
+    objects = publish_schema(platform, wid)
 
     # ---------------------------------------------------------- 3 data
     banner("Step 2 · 数据：通行 / 清分 / 结算装入运行时")

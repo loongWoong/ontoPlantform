@@ -78,6 +78,24 @@ def test_projection_rerun_is_idempotent(platform, workspace_id):
     assert forced["changes"] == 0
 
 
+def test_projection_list_reports_last_run_times(platform, workspace_id):
+    projections = platform.data.list_projections(workspace_id, "admin")
+    assert projections
+    projection = projections[0]
+    runs = [run for run in platform.ctx.repo.list("projection_run", workspace_id)
+            if run.get("projection_id") == projection["id"]]
+    assert runs
+    expected_check = max(
+        (run.get("checked_at") or run.get("finished_at") or ""
+         for run in runs), default="") or None
+    expected_change = max(
+        (run.get("finished_at") or "" for run in runs
+         if run.get("status") == "succeeded"
+         or run.get("run_status") == "succeeded"), default="") or None
+    assert projection["last_check_at"] == expected_check
+    assert projection["last_change_at"] == expected_change
+
+
 def test_projection_rejects_unknown_object_type(platform, workspace_id):
     source = platform.data.list_sources(workspace_id, "admin")[0]
     with pytest.raises(ValidationError):

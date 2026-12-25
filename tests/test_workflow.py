@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -460,6 +461,39 @@ def test_sample_validation_and_configurable_target(platform, workspace_id):
     assert any("与本体不一致" in warning for warning in check["warnings"])
 
 
+def test_sample_template_uses_field_aware_examples(platform, workspace_id):
+    rid = _round(platform, workspace_id)["id"]
+    template = platform.workflow.detail(
+        workspace_id, "admin", rid)["sample_template"]
+
+    assert "示例" not in json.dumps(template, ensure_ascii=False)
+    vehicles = template["objects"]["Vehicle"]
+    stations = template["objects"]["TollStation"]
+    assert len(vehicles) == 2 and len(stations) == 2
+    assert all(re.fullmatch(r"鲁[A-Z][A-Z0-9]{5}", row["plate"])
+               for row in vehicles)
+    assert len({row["plate"] for row in vehicles}) == 2
+    assert all(row["balance"] > 0 for row in vehicles)
+    assert all("收费站" in row["name"] for row in stations)
+    assert {row["status"] for row in stations} == {"congested", "free"}
+
+    # The template also includes valid sample relation references, so it can
+    # be saved and used by fixture CQs without hand-wiring ids.
+    assert len(template["relations"]) == 2
+    vehicle_ids = {f"Vehicle/{row['id']}" for row in vehicles}
+    station_ids = {f"TollStation/{row['id']}" for row in stations}
+    for relation in template["relations"]:
+        assert relation["name"] == "passes"
+        assert relation["source"] in vehicle_ids
+        assert relation["target"] in station_ids
+
+    saved = platform.workflow.add_sample(
+        workspace_id, "admin", rid, template)
+    assert saved["validation"]["ok"] is True
+    assert saved["validation"]["problems"] == []
+    assert saved["row_count"] == 4
+
+
 def test_owner_responsibility_and_value_metrics_oversight(platform):
     wid = _draft_workspace(platform)
     rid = _round(platform, wid, scope={
@@ -557,6 +591,5 @@ def test_oversight_and_metric_reading_rest_routes(platform):
         assert oversight["value_metrics"][0]["readings"] == 1
     finally:
         httpd.shutdown()
-
 
 

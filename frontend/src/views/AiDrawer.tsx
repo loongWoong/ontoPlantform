@@ -5,7 +5,8 @@ import { Btn, Drawer, Empty, Field, TableWrap, TextInput } from "../ui";
 
 /** 右下角「问一问」：带本体依据的回答，随时可开，不打断当前页面。 */
 export function AiDrawer() {
-  const { aiOpen, setAiOpen, wid, aiContext, setAiContext, go, confirm } = usePlatform();
+  const { aiOpen, setAiOpen, wid, aiContext, setAiContext, go, confirm, objectTypes } = usePlatform();
+  const sampleType = objectTypes[0] || "";
   const [q, setQ] = useState("");
   const [res, setRes] = useState<AskResult | null>(null);
 
@@ -34,8 +35,12 @@ export function AiDrawer() {
               <Btn variant="subtle" onClick={() => setAiOpen(false)}>关闭</Btn>
             </>}>
       <form onSubmit={e => { e.preventDefault(); void run(); }}>
-        <Field label="问题" hint="用业务语言问，例如「余额不足的车辆有哪些？」「Vehicle/V001 现在什么情况？」">
-          <TextInput value={q} placeholder="余额不足的车辆有哪些？" autoFocus
+        <Field label="问题" hint={sampleType
+          ? `用业务语言问，例如「${sampleType} 都有哪些？」「${sampleType}/… 现在什么情况？」`
+          : "用业务语言问，例如某个对象现在什么情况。不要假定属性名。"}>
+          <TextInput value={q}
+                     placeholder={sampleType ? `${sampleType} 都有哪些？` : "这个业务世界能做什么？"}
+                     autoFocus
                      onChange={e => setQ(e.target.value)} />
         </Field>
       </form>

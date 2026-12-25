@@ -13,7 +13,7 @@
   --ink: #1a1814;
   --ink-2: #4b473f;
   --muted: #6b665c;
-  --faint: #a49e92;
+  --faint: #706a60;
   --line: #e6e2d9;
   --line-soft: rgba(26, 24, 20, 0.055);
   --line-strong: #d5d0c4;
@@ -241,6 +241,7 @@ img, svg { display: block; }
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
   background: var(--surface);
+  color: var(--ink);
   text-align: left;
   justify-content: flex-start;
 }
@@ -526,6 +527,12 @@ kbd {
 }
 .stat-value small { font-size: 13px; color: var(--muted); letter-spacing: 0; margin-left: 4px; }
 .stat-foot { font-size: 11.5px; color: var(--muted); margin-top: auto; padding-top: 8px; }
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.capability-key { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
 
 .pipeline { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; background: var(--surface); }
 .pipe-step {
@@ -1160,7 +1167,7 @@ dl.kv > dd { margin: 0 0 2px; font-size: 12.5px; }
   font-size: 9px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--faint);
+  color: var(--muted);
   padding: 8px 10px 4px;
 }
 .cmdk-item {
@@ -1262,7 +1269,7 @@ dl.kv > dd { margin: 0 0 2px; font-size: 12.5px; }
 .todo-detail { font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.5; }
 .todo-meta { font-family: var(--mono); font-size: 9.5px; color: var(--muted); margin-top: 4px; }
 
-.audit-row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: 12px; overflow-wrap: anywhere; }
+.audit-row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: 12px; overflow-wrap: anywhere; white-space: normal; }
 .audit-row > span { min-width: 0; }
 .audit-row:last-child { border-bottom: 0; }
 .audit-row-button {
@@ -1348,11 +1355,16 @@ dl.kv > dd { margin: 0 0 2px; font-size: 12.5px; }
     inset: 0 auto 0 0;
     width: 264px;
     transform: translateX(-102%);
-    transition: transform 0.26s var(--ease);
+    visibility: hidden;
+    transition: transform 0.26s var(--ease), visibility 0s linear 0.26s;
     box-shadow: none;
     border-right: 1px solid var(--line-strong);
   }
-  .app.nav-open .side { transform: translateX(0); }
+  .app.nav-open .side {
+    transform: translateX(0);
+    visibility: visible;
+    transition: transform 0.26s var(--ease), visibility 0s;
+  }
   .app.nav-collapsed .brand-text,
   .app.nav-collapsed .nav-group,
   .app.nav-collapsed .nav-label,
@@ -1699,7 +1711,7 @@ dl.kv > dd { margin: 0 0 2px; font-size: 12.5px; }
 }
 .segmented > button:disabled { opacity: 0.45; cursor: not-allowed; }
 .segmented-hint {
-  color: var(--faint);
+  color: var(--muted);
   font-size: 10.5px;
   font-weight: 400;
 }
@@ -2138,7 +2150,7 @@ dl.kv > dd { margin: 0 0 2px; font-size: 12.5px; }
 .studio-history-table tr { cursor: pointer; }
 .studio-history-table tr:hover { background: var(--surface-2); }
 .studio-history-question { max-width: 340px; color: var(--ink); }
-.studio-row-sub { display: block; margin-top: 2px; color: var(--faint); font-size: 10px; }
+.studio-row-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 10px; }
 .studio-history-empty { padding: 20px; }
 .studio-draft-list { display: grid; gap: 2px; }
 .studio-draft-row {
@@ -3244,3 +3256,18 @@ dl.kv > dd { margin: 0 0 2px; font-size: 12.5px; }
   .wf-form-grid, .wf-structure { grid-template-columns: minmax(0, 1fr); }
   .wf-progress-track { width: 150px; }
 }
+@media (max-width: 960px) {
+  .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 620px) {
+  .stat-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 安全策略数据范围：把过滤 AST 呈现为条件，而不是一长串 JSON。 */
+.scope-rule-group + .scope-rule-group { margin-top: 5px; }
+.scope-rule-joiner { display: inline-block; margin-bottom: 3px; color: var(--muted); font-size: 10.5px; }
+.scope-rule-list { list-style: none; margin: 0; padding-left: 12px; border-left: 1px solid var(--line); display: grid; gap: 4px; }
+.scope-rule { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 6px; line-height: 1.55; }
+.scope-rule code { font-size: 11px; }
+.scope-op { color: var(--muted); font-size: 11px; }
+.scope-rule-raw { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }

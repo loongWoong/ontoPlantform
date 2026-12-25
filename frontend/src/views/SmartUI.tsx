@@ -5,6 +5,7 @@ import { api, type SmartUiMeta } from "../api";
 import { usePlatform } from "../store";
 import { smartUiFrameSrc, smartUiStandaloneSrc, useSmartUiBridge } from "../smartui-bridge";
 import { Btn, Card, ErrorNote, PageHead, Skeleton, Stat, Tag, useLoad } from "../ui";
+import { isExpectedEmptyWorkspaceMessage } from "../lib/emptyWorkspace";
 
 /**
  * 智能视图：把当前工作空间交给本体驱动的确定性编译器，再挂载生成出来的
@@ -115,8 +116,12 @@ export function SmartUIView() {
         </Card>
       ) : meta.error ? (
         <ErrorNote
-          text={`智能视图接口不可用：${meta.error}`}
-          onRetry={() => void meta.reload()}
+          text={isExpectedEmptyWorkspaceMessage(meta.error)
+            ? meta.error : `智能视图接口不可用：${meta.error}`}
+          tone={isExpectedEmptyWorkspaceMessage(meta.error) ? "warn" : "err"}
+          retryLabel={isExpectedEmptyWorkspaceMessage(meta.error) ? "去创建本体" : "重试"}
+          onRetry={isExpectedEmptyWorkspaceMessage(meta.error)
+            ? () => go("ontology") : () => void meta.reload()}
         />
       ) : meta.loading && !meta.data ? (
         <Skeleton rows={6} />

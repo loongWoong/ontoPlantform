@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { CONTRACT_EXAMPLE, contractExampleText, parseContract } from "./contract";
+import {
+  CONTRACT_EXAMPLE, contractExampleFor, contractExampleText, parseContract,
+} from "./contract";
 
 describe("能力执行契约示例", () => {
   it("形状与计划一致", () => {
@@ -30,5 +32,22 @@ describe("能力执行契约示例", () => {
 
   it("空契约允许，表示不声明执行约束", () => {
     expect(parseContract("  ")).toEqual({});
+  });
+
+  it("按当前对象的字段生成契约示例", () => {
+    const numeric = parseContract(contractExampleFor("length_km", true)).value as Record<string, any>;
+    expect(numeric.preconditions[0].property).toBe("length_km");
+    expect(numeric.postconditions[0]).toEqual({
+      property: "length_km", op: "eq_prev_plus", value: { args: "amount" },
+    });
+    expect(numeric.effects).toEqual(["length_km"]);
+
+    const text = parseContract(contractExampleFor("name", false)).value as Record<string, any>;
+    expect(text.postconditions[0]).toEqual({ property: "name", op: "unchanged" });
+    expect(text.effects).toEqual([]);
+
+    const empty = parseContract(contractExampleFor(null)).value as Record<string, any>;
+    expect(empty.preconditions).toEqual([]);
+    expect(empty.postconditions).toEqual([]);
   });
 });

@@ -63,3 +63,12 @@ def test_slo_over_http(platform, http_server):
     assert status == 200
     assert "success_rate" in payload["indicators"]
     assert payload["targets"]["success_rate"] == 0.99
+
+
+def test_slo_no_data_reason_is_user_facing_chinese(platform):
+    wid = seed_workspace(platform)
+    slo = platform.service_levels(wid, "admin")
+    assert slo["reason"] == "评估窗口内没有样本"
+    assert slo["indicators"]["success_rate"]["reason"] == "评估窗口内没有样本"
+    # No data is a state, not an exception and never the English internal note.
+    assert "no samples" not in str(slo)

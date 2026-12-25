@@ -6,7 +6,7 @@ import {
   api, type PolicyDraftResult, type SecurityAuthorizeResult, type SecurityBinding,
   type SecurityDecision, type SecurityDryRunResult, type SecurityPolicy,
   type SecurityPolicyDiff, type SecurityPolicyList, type SecurityRoleList,
-  type SecurityScopeList,
+  type SecurityScopeList, type SecurityScopeRule,
 } from "../api";
 import { useAction, usePlatform } from "../store";
 import {
@@ -32,6 +32,44 @@ const STATUS_LABEL: Record<string, string> = {
   draft: "草稿", validated: "已校验", approved: "已审批",
   published: "已发布", deprecated: "已废弃",
 };
+const SCOPE_OP_LABEL: Record<string, string> = {
+  eq: "等于", ne: "不等于", in: "属于", not_in: "不属于",
+  prefix: "开头为", contains: "包含", gt: "大于", gte: "大于等于",
+  lt: "小于", lte: "小于等于", exists: "存在", not_exists: "不存在",
+};
+
+function ScopeRuleView({ rule }: { rule?: SecurityScopeRule }) {
+  if (!rule) return <span className="muted">{"{}"}</span>;
+  const all = Array.isArray(rule.all) ? rule.all : null;
+  const any = Array.isArray(rule.any) ? rule.any : null;
+  if (all || any) {
+    const children = all || any || [];
+    return <div className="scope-rule-group">
+      <span className="scope-rule-joiner">{all ? "全部满足" : "任一满足"}</span>
+      <ul className="scope-rule-list">
+        {children.map((child, index) =>
+          <li key={index}><ScopeRuleView rule={child} /></li>)}
+      </ul>
+    </div>;
+  }
+  if (rule.not) {
+    return <div className="scope-rule-group">
+      <span className="scope-rule-joiner">不满足</span>
+      <ScopeRuleView rule={rule.not} />
+    </div>;
+  }
+  if (rule.field) {
+    const value = rule.valueFrom
+      ? <code>{rule.valueFrom}</code>
+      : <code>{JSON.stringify(rule.value)}</code>;
+    return <span className="scope-rule">
+      <code>{rule.field}</code>
+      <span className="scope-op">{SCOPE_OP_LABEL[rule.op || ""] || rule.op || "?"}</span>
+      {value}
+    </span>;
+  }
+  return <code className="scope-rule-raw">{JSON.stringify(rule)}</code>;
+}
 
 export function SecurityView() {
   const { wid, params, go, toast, confirm } = usePlatform();
@@ -291,16 +329,8 @@ export function SecurityView() {
         {TABS.map(t => (
           <button key={t.id} type="button" role="tab" aria-selected={tab === t.id}
                   id={`security-tab-${t.id}`}
-                  aria-controls={`security-panel-${t.id}`}
+                  aria-controls={tab === t.id ? `security-panel-${t.id}` : undefined}
                   tabIndex={tab === t.id ? 0 : -1}
-                  onKeyDown={e => {
-                    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-                    e.preventDefault();
-                    const index = TABS.findIndex(item => item.id === tab);
-                    const delta = e.key === "ArrowRight" ? 1 : -1;
-                    const next = TABS[(index + delta + TABS.length) % TABS.length];
-                    go("security", { tab: next.id });
-                  }}
                   onClick={() => go("security", { tab: t.id })}>{t.label}</button>
         ))}
       </div>
@@ -327,7 +357,7 @@ export function SecurityView() {
                     aside={<Tag kind="plain">{policy ? `${policy.hash.slice(0, 12)}…` : "–"}</Tag>}>
                 {actionRows.length === 0 ? <Empty title="没有动作规则" hint="当前策略没有 actionPolicies。" />
                   : (
-                    <div className="tablewrap auto">
+                    <div className="tablewrap auto" tabIndex={0}>
                       <table className="table">
                         <thead><tr><th>动作</th><th>资源</th><th>允许角色</th><th>范围 / 关系</th></tr></thead>
                         <tbody>
@@ -354,7 +384,7 @@ export function SecurityView() {
                       {Object.entries(scopes.data?.scopes || {}).map(([name, spec]) => (
                         <div className="kv-pair" key={name}>
                           <dt className="mono">{name}</dt>
-                          <dd className="mono small">{JSON.stringify(spec.filter || spec.match, null, 0)}</dd>
+                          <dd><ScopeRuleView rule={spec.filter || spec.match} /></dd>
                         </div>
                       ))}
                     </dl>
@@ -455,9 +485,9 @@ export function SecurityView() {
               {bindings.loading ? <Loading /> : (bindings.data || []).length === 0
                 ? <Empty title="还没有显式绑定" hint="成员角色仍然来自工作空间成员关系。" />
                 : (
-                  <div className="tablewrap auto">
+                  <div className="tablewrap auto" tabIndex={0}>
                     <table className="table">
-                      <thead><tr><th>主体</th><th>角色</th><th>范围</th><th>条件</th><th /></tr></thead>
+                      <thead><tr><th>主体</th><th>角色</th><th>范围</th><th>条件</th><th>操作</th></tr></thead>
                       <tbody>
                         {(bindings.data || []).map(b => (
                           <tr key={b.id}>
@@ -559,7 +589,7 @@ export function SecurityView() {
               {policies.loading ? <Loading /> : (policies.data?.policies || []).length === 0
                 ? <Empty title="只有内置策略" hint="新建草稿后可在这里校验、审批和发布。" />
                 : (
-                  <div className="tablewrap auto">
+                  <div className="tablewrap auto" tabIndex={0}>
                     <table className="table">
                       <thead><tr><th>版本</th><th>状态</th><th>创建者</th><th>审批</th><th>哈希 / 校验</th><th>操作</th></tr></thead>
                       <tbody>
@@ -716,7 +746,7 @@ export function SecurityView() {
           {decisions.loading ? <Loading /> : (decisions.data || []).length === 0
             ? <Empty title="还没有决策" hint="在「决策预览」里发起一次授权请求。" />
             : (
-              <div className="tablewrap auto">
+              <div className="tablewrap auto" tabIndex={0}>
                 <table className="table">
                   <thead><tr><th>时间</th><th>结果</th><th>动作 / 主体</th><th>理由</th><th>策略</th><th>义务</th></tr></thead>
                   <tbody>

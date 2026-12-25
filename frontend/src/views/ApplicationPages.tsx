@@ -151,7 +151,7 @@ export function ApplicationPagesPanel({app, published, onChanged}: {
     {!published && <details className="flow-section" open={!pages.length}>
       <summary>页面编排 JSON（id / parameters / components / links）</summary>
       <JsonField label="页面定义 JSON" value={text} onChange={setText} rows={16}
-        hint='placeholder: {"$param":"参数名"}；过滤器键如 "balance__lt"。保存前会校验视图、属性、参数与跨页引用。' />
+        hint='placeholder: {"$param":"参数名"}；过滤器键如 "amount__lt"。保存前会校验视图、属性、参数与跨页引用。' />
       {!!saveError && <div className="banner err" role="alert" data-page-save-error>
         保存失败：{saveError}
       </div>}
@@ -178,7 +178,7 @@ export function ApplicationVersionsPanel({app, onCloned}: {
     toast(`已从版本 ${label} 创建回滚草稿「${result.application.name}」`, "ok");
     onCloned(result.application.id);
   }, [wid, app.id, toast, onCloned]);
-  if (load.error) return <div className="banner err">{load.error}</div>;
+  if (load.error) return <div className="banner err" role="alert">{load.error}</div>;
   const versions = load.data?.versions ?? [];
   return <>
     <p className="muted">
@@ -187,7 +187,7 @@ export function ApplicationVersionsPanel({app, onCloned}: {
     </p>
     {!versions.length && <Empty title="还没有发布版本"
       hint="发布当前应用后，这里会记录页面、视图与查询快照。" />}
-    {!!versions.length && <div className="tablewrap auto">
+    {!!versions.length && <div className="tablewrap auto" tabIndex={0}>
       <table>
         <thead><tr>
           <th>版本</th><th>时间 / 发布人</th><th>内容</th><th>操作</th>

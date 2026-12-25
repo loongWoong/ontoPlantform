@@ -512,6 +512,15 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     f"query parameter {key!r} must be an integer, got {value!r}"
                 ) from None
 
+        @staticmethod
+        def _query_list(query: dict, key: str, limit: int = 20) -> list[str]:
+            raw = str(query.get(key) or "")
+            items = [item.strip() for item in raw.split(",") if item.strip()]
+            if len(items) > limit:
+                raise ValidationError(
+                    f"query parameter {key!r} accepts at most {limit} values")
+            return items
+
         def _window_seconds(self, query: dict) -> int | None:
             raw = query.get("window")
             if raw:
@@ -1330,7 +1339,8 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 platform.ctx.require(user, wid, "viewer")
                 return self._send(200, platform.events.list(
                     wid, limit=self._query_int(query, "limit", 200),
-                    event_type=query.get("type")))
+                    event_type=query.get("type"),
+                    exclude_types=self._query_list(query, "exclude_types")))
             if rest == ["events", "dead-letters"]:
                 platform.ctx.require(user, wid, "viewer")
                 return self._send(200, platform.events.dead_letters(wid))
@@ -1550,14 +1560,15 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, platform.history.object_as_of(
                     wid, user, ref, seq))
             if rest == ["changes"]:
-                changes = platform.history.visible_changes(
-                    wid, user, self._query_int(query, "after", 0))
                 limit = self._query_int(query, "limit", 0)
+                changes = platform.history.visible_changes(
+                    wid, user, self._query_int(query, "after", 0), limit=limit)
                 return self._send(200, changes[-limit:] if limit else changes)
             if rest == ["audit"]:
                 platform.ctx.require_action(user, wid, "security.read")
                 rows = platform.ctx.audit.list(
-                    wid, limit=self._query_int(query, "limit", 50))
+                    wid, limit=self._query_int(query, "limit", 50),
+                    exclude_actions=self._query_list(query, "exclude_actions"))
                 return self._send(200, platform.history.redact_audit_entries(
                     wid, user, rows))
             raise ValidationError(f"no route for {self.path}")

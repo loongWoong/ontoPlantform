@@ -79,6 +79,10 @@ EVENT_CATALOG: dict[str, int] = {
     "settings.changed": 1,
 }
 
+#: Scheduler heartbeats.  They are operational history, not a business
+#: delivery backlog; callers may hide them from default audit/event views.
+ROUTINE_EVENT_TYPES = frozenset({"controller.converged"})
+
 #: delivery contract: a failing event is retried with backoff, then parked in
 #: the dead-letter set instead of being silently dropped or retried forever
 MAX_DELIVERY_ATTEMPTS = 5
@@ -246,10 +250,14 @@ class EventLog:
         return event
 
     def list(self, workspace_id: str, limit: int = 200,
-             event_type: str | None = None) -> list[dict]:
+             event_type: str | None = None,
+             exclude_types: list[str] | None = None) -> list[dict]:
         rows = self._ctx.repo.list("event", workspace_id)
         if event_type:
             rows = [e for e in rows if e["type"] == event_type]
+        if exclude_types:
+            excluded = {str(value) for value in exclude_types}
+            rows = [e for e in rows if e["type"] not in excluded]
         return rows[-limit:]
 
     def pending(self, workspace_id: str | None = None,

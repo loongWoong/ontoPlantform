@@ -5,6 +5,7 @@ import {
   type ReactNode, type DependencyList,
 } from "react";
 import { api, ApiError, getApiToken, setApiToken, type Application, type Capability, type LlmChoice, type Workspace } from "./api";
+import { isTopModal } from "./lib/modal";
 
 export const LS = {
   ws: "onto.workspace",
@@ -375,12 +376,13 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
   );
 }
 
-function ToastStack({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: number) => void }) {
+export function ToastStack({ toasts, dismiss }: { toasts: Toast[]; dismiss: (id: number) => void }) {
   if (!toasts.length) return null;
   return (
-    <div className="toasts" role="status" aria-live="polite">
+    <div className="toasts">
       {toasts.map(t => (
-        <div key={t.id} className={"toast " + t.kind}>
+        <div key={t.id} className={"toast " + t.kind}
+             role={t.kind === "err" ? "alert" : "status"} aria-atomic="true">
           <span className="txt">{t.text}</span>
           <button type="button" aria-label="关闭提示" onClick={() => dismiss(t.id)}>×</button>
         </div>
@@ -407,6 +409,9 @@ export function useAction<A extends unknown[] = []>(fn: (...a: A) => Promise<unk
 
 function ConfirmDialog({ state, close }: { state: ConfirmState; close: () => void }) {
   const [value, setValue] = useState("");
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(close);
+  closeRef.current = close;
   useEffect(() => { setValue(""); }, [state]);
   const need = state.input;
   // 精确相等（含首尾空格）才算匹配：危险动作用户是复制名称，不做任何宽容归一化
@@ -415,9 +420,49 @@ function ConfirmDialog({ state, close }: { state: ConfirmState; close: () => voi
     await state.run(need ? value : undefined);
     close();          // 只有成功才关闭；抛错时 useAction 已 toast，弹窗保持打开
   }, [state, need, value]);
+  useEffect(() => {
+    const previousFocus = document.activeElement instanceof HTMLElement
+      ? document.activeElement : null;
+    const root = dialogRef.current;
+    const modalRoot = root?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
+    const focusables = () => root ? Array.from(root.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), ' +
+      'select:not([disabled]), textarea:not([disabled]), ' +
+      '[tabindex]:not([tabindex="-1"])'
+    )).filter(el => el.offsetParent !== null) : [];
+    if (root && !root.contains(document.activeElement)) {
+      const cancel = focusables().find(el => el.classList.contains("subtle"));
+      (cancel || focusables()[0] || root).focus();
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (!isTopModal(modalRoot)) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      const items = focusables();
+      if (e.key !== "Tab" || !items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !root?.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !root?.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      previousFocus?.focus?.();
+    };
+  }, []);
   return (
     <div className="scrim" role="dialog" aria-modal="true" aria-label={state.title} onClick={e => { if (e.target === e.currentTarget) close(); }}>
-      <div className="modal">
+      <div className="modal" ref={dialogRef} tabIndex={-1}>
         <div className="modal-head"><h2>{state.title}</h2></div>
         <div>{state.body}</div>
         {need && (

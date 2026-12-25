@@ -8,6 +8,7 @@ import { api } from "../api";
 import { usePlatform } from "../store";
 import { uiSlotItems, type UISlotItem } from "../ui-slots";
 import { Btn, Card, ErrorNote, PageHead, Skeleton, Tag, useLoad } from "../ui";
+import { isExpectedEmptyWorkspaceMessage } from "../lib/emptyWorkspace";
 
 /**
  * AI视图：一条独立的模型生成链路。
@@ -85,8 +86,12 @@ export function AIView() {
         </Card>
       ) : meta.error ? (
         <ErrorNote
-          text={`AI视图接口不可用：${meta.error}`}
-          onRetry={() => void meta.reload()}
+          text={isExpectedEmptyWorkspaceMessage(meta.error)
+            ? meta.error : `AI视图接口不可用：${meta.error}`}
+          tone={isExpectedEmptyWorkspaceMessage(meta.error) ? "warn" : "err"}
+          retryLabel={isExpectedEmptyWorkspaceMessage(meta.error) ? "去创建本体" : "重试"}
+          onRetry={isExpectedEmptyWorkspaceMessage(meta.error)
+            ? () => go("ontology") : () => void meta.reload()}
         />
       ) : meta.loading && !data ? (
         <Skeleton rows={6} />
@@ -100,7 +105,7 @@ export function AIView() {
         </Card>
       ) : data ? (
         <>
-          <div className="segmented smartui-tabs" role="tablist">
+          <div className="segmented smartui-tabs" role="tablist" aria-label="AI视图分区">
             {tabs.map((item) => (
               <button
                 key={item.id}

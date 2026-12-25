@@ -154,7 +154,7 @@ export function ApplicationView() {
 
       {load.error && <ErrorNote text={load.error} onRetry={load.reload}/>}
       {publishProblem && (
-        <div className="banner err banner-row">
+        <div className="banner err banner-row" role="alert">
           <div>
             <b>发布没通过：下面这些问题要一次改完</b>
             <ul className="doc-list">
@@ -375,13 +375,13 @@ function AppDetail({ app, caps, stage, setStage, onChanged, onOpenObject, onObje
               <Tag kind={published ? "ok" : "warn"}>{LIFECYCLE_LABEL[app.lifecycle]}</Tag>
               <Tag kind="plain">{views.length} 视图</Tag>
             </span>
-            <Btn size="sm" variant="subtle" aria-label={`编辑应用信息 ${app.name}`}
+            <Btn size="sm" variant="subtle" aria-label={`编辑信息：${app.name}`}
                  onClick={() => setInfoOpen(true)}>
               <PencilSimple size={12} /> 编辑信息
             </Btn>
             {published && (
               <Btn size="sm" variant="subtle" busy={cloningApp}
-                   aria-label={`克隆应用 ${app.name} 为草稿`}
+                   aria-label={`克隆为草稿：${app.name}`}
                    onClick={() => confirm({
                      title: `克隆应用「${app.name}」为草稿？`,
                      confirmText: "克隆为草稿",
@@ -1043,7 +1043,11 @@ function RunAgent({ app, alias, onResult }: { app: Application; alias: string; o
                   <Btn variant="subtle" onClick={() => setOpen(false)}>取消</Btn>
                 </>}>
           <Field label="目标（可覆盖）" hint="留空用应用里配置的目标。">
-            <TextInput value={goal} placeholder="例如：找出余额不足的车辆并给出处置建议" onChange={e => setGoal(e.target.value)} />
+            <TextInput value={goal}
+                       placeholder={objectTypes[0]
+                         ? `例如：检查 ${objectTypes[0]} 的异常并给出处置建议`
+                         : "例如：检查业务对象的异常并给出处置建议"}
+                       onChange={e => setGoal(e.target.value)} />
           </Field>
           <Field label="最多步数" hint="步数越多越聪明，也越慢。">
             <TextInput className="w-xs" type="number" min={1} max={24} value={steps} onChange={e => setSteps(e.target.value)} />
@@ -1333,6 +1337,12 @@ function AddQuery({ app, onDone, catalog }: { app: Application; catalog:QueryCat
   const [expands, setExpands] = useState<AppQuery["expand"]>([]);
   const edges = connections(catalog.relations,objectType);
   const preview = useMemo(() => JSON.stringify(buildFilters(filters,catalog.objects[objectType]?.properties)) || "{}", [filters,catalog,objectType]);
+  const selectedSpec = catalog.objects[objectType];
+  const exampleProperty = Object.keys(selectedSpec?.properties || {})[0] || "";
+  const exampleAlias = objectType
+    ? `${objectType.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()}${exampleProperty ? `_${exampleProperty}` : ""}`
+    : "";
+  const exampleTitle = selectedSpec?.description || objectType;
 
   const { run, running } = useAction(async () => {
     if (!wid) return;
@@ -1352,8 +1362,12 @@ function AddQuery({ app, onDone, catalog }: { app: Application; catalog:QueryCat
     <form className="add-block" onSubmit={e => { e.preventDefault(); void run(); }}>
       <div className="add-block-head"><span className="section-title">添加查询</span><span className="muted small">固定过滤条件，一键运行</span></div>
       <div className="inline-create wrap">
-        <TextInput value={alias} placeholder="查询标识 low_balance" aria-label="查询标识" onChange={e => setAlias(e.target.value)} />
-        <TextInput value={title} placeholder="显示名 余额不足" aria-label="显示名" onChange={e => setTitle(e.target.value)} />
+        <TextInput value={alias}
+                   placeholder={exampleAlias ? `查询标识 ${exampleAlias}` : "查询标识"}
+                   aria-label="查询标识" onChange={e => setAlias(e.target.value)} />
+        <TextInput value={title}
+                   placeholder={exampleTitle ? `显示名 ${exampleTitle}列表` : "显示名"}
+                   aria-label="显示名" onChange={e => setTitle(e.target.value)} />
         <Select value={objectType} aria-label="对象类型" onChange={e => {setObjectType(e.target.value);setExpands([]);setFilters([]);}}>
           <option value="">选择对象类型</option>
           {(objectTypes || []).map(t => <option key={t} value={t}>{t}</option>)}
@@ -1377,7 +1391,7 @@ function AddQuery({ app, onDone, catalog }: { app: Application; catalog:QueryCat
 }
 
 function AddAgent({ app, onDone, initialGoal }: { app: Application; onDone: () => void; initialGoal:string }) {
-  const { wid, toast } = usePlatform();
+  const { wid, toast, objectTypes } = usePlatform();
   const [alias, setAlias] = useState("");
   const [goal, setGoal] = useState(initialGoal);
   const { run, running } = useAction(async () => {
@@ -1391,7 +1405,11 @@ function AddAgent({ app, onDone, initialGoal }: { app: Application; onDone: () =
   return (
     <form className="inline-create wrap add-block-inline" onSubmit={e => { e.preventDefault(); void run(); }}>
       <TextInput value={alias} placeholder="标识 helper" aria-label="智能体标识" onChange={e => setAlias(e.target.value)} />
-      <TextInput value={goal} placeholder="目标：检查余额不足的车辆并给出处置建议" aria-label="目标" onChange={e => setGoal(e.target.value)} />
+      <TextInput value={goal}
+                 placeholder={objectTypes[0]
+                   ? `目标：检查 ${objectTypes[0]} 的异常并给出处置建议`
+                   : "目标：检查业务对象的异常并给出处置建议"}
+                 aria-label="目标" onChange={e => setGoal(e.target.value)} />
       <Btn type="submit" size="sm" busy={running}><Plus size={13} /> 添加智能体</Btn>
     </form>
   );

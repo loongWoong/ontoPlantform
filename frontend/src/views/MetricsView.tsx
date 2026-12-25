@@ -9,6 +9,7 @@ import {
   Btn, Card, Drawer, Empty, ErrorNote, Field, Loading, PageHead, Select,
   TableWrap, Tag, TextInput, useLoad,
 } from "../ui";
+import { isExpectedEmptyWorkspaceMessage } from "../lib/emptyWorkspace";
 
 const AGG_LABEL: Record<string, string> = {
   count: "计数", sum: "求和", avg: "平均", min: "最小值", max: "最大值",
@@ -33,8 +34,43 @@ function displayValue(value: unknown): string {
   return String(value);
 }
 
+function metricKeyName(value: string): string {
+  return value.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/[^A-Za-z0-9_]+/g, "_").toLowerCase();
+}
+
+function metricExample(onto: Ontology | null | undefined) {
+  const candidates = Object.entries(onto?.objects || {}).map(([type, spec]) => {
+    const fields = Object.entries(spec.properties || {});
+    const numeric = fields.find(([, property]) =>
+      property.type === "number" || property.type === "integer");
+    const time = fields.find(([, property]) =>
+      property.type === "date" || property.type === "datetime");
+    const dimension = fields.find(([name, property]) =>
+      name !== numeric?.[0] && name !== time?.[0] && SCALAR_TYPES.has(String(property.type)));
+    return { type, spec, numeric, time, dimension };
+  }).filter(candidate => candidate.numeric);
+  const chosen = candidates.find(candidate => candidate.time && candidate.dimension)
+    || candidates.find(candidate => candidate.dimension)
+    || candidates[0];
+  if (!chosen?.numeric) {
+    return { hint: "先选择来源对象和可聚合的数值属性。", key: "例如 total_count", name: "例如 业务总量" };
+  }
+  const [field] = chosen.numeric;
+  const [dimension] = chosen.dimension || [];
+  const [time] = chosen.time || [];
+  const label = chosen.spec.description || chosen.type;
+  return {
+    hint: `例如：对 ${chosen.type}.${field} 求和`
+      + (dimension ? `，按 ${dimension} 分组` : "")
+      + (time ? "，并限制最近 15 分钟" : "") + "。",
+    key: `例如 ${metricKeyName(chosen.type)}_${field}`,
+    name: `例如 ${label}汇总`,
+  };
+}
+
 export function MetricsView() {
-  const { wid, online } = usePlatform();
+  const { wid, online, go } = usePlatform();
   const metrics = useLoad(
     () => wid ? api.businessMetrics(wid) : Promise.resolve([] as BusinessMetricDefinition[]),
     [wid]);
@@ -46,6 +82,10 @@ export function MetricsView() {
   const [creating, setCreating] = useState(false);
   const rows = metrics.data || [];
   const current = rows.find(row => row.key === selected) || null;
+  const example = useMemo(() => metricExample(onto.data), [onto.data]);
+  const expectedMessage = [metrics.error, onto.error].find(
+    message => !!message && isExpectedEmptyWorkspaceMessage(message),
+  );
 
   return (
     <>
@@ -64,8 +104,14 @@ export function MetricsView() {
       />
       {!wid ? <Empty title="先选择工作空间" hint="业务指标归属于工作空间，并读取其已发布的运行时对象。" /> : (
         <>
-          {metrics.error && <ErrorNote text={metrics.error} onRetry={metrics.reload}/>}
-          {onto.error && <ErrorNote text={onto.error} onRetry={onto.reload}/>}
+          {expectedMessage && (
+            <ErrorNote text={expectedMessage} tone="warn" retryLabel="去创建本体"
+                       onRetry={() => go("ontology")} />
+          )}
+          {metrics.error && metrics.error !== expectedMessage
+            && <ErrorNote text={metrics.error} onRetry={metrics.reload}/>}
+          {onto.error && onto.error !== expectedMessage
+            && <ErrorNote text={onto.error} onRetry={onto.reload}/>}
           {(metrics.loading || onto.loading) && !metrics.data && <Loading/>}
           <Card title="指标目录" sub="每个标识只展示最新版本；历史版本保留在版本记录中，评估结果记录所用版本。"
                 aside={<Btn size="sm" onClick={() => setCreating(true)} disabled={!onto.data}>
@@ -73,7 +119,7 @@ export function MetricsView() {
                 </Btn>}>
             {!metrics.loading && !rows.length && (
               <Empty title="还没有业务指标"
-                     hint="先定义指标，再点击评估。例如：对 Order.amount 求和，按 region 分组，并限制最近 15 分钟。"
+                     hint={`先定义指标，再点击评估。${example.hint}`}
                      action={<Btn size="sm" onClick={() => setCreating(true)} disabled={!onto.data}>新建指标</Btn>}/>
             )}
             {!!rows.length && <TableWrap>
@@ -265,6 +311,12 @@ function MetricForm({ wid, onto, existing, onClose, onSaved }: {
   const numericFields = properties.filter(([, p]) => p.type === "number" || p.type === "integer");
   const timeFields = properties.filter(([, p]) => p.type === "datetime" || p.type === "date");
   const scalarFields = properties.filter(([, p]) => SCALAR_TYPES.has(String(p.type)));
+  const exampleField = numericFields.some(([name]) => name === field)
+    ? field : numericFields[0]?.[0];
+  const exampleObject = spec?.description || objectType;
+  const exampleName = aggregation === "count"
+    ? `${exampleObject}数量`
+    : `${exampleObject}${exampleField ? ` ${exampleField} ` : ""}汇总`;
 
   const { run, running } = useAction(async () => {
     setError("");
@@ -313,10 +365,12 @@ function MetricForm({ wid, onto, existing, onClose, onSaved }: {
     <div className="flow-grid">
       <Field label="指标标识" hint="稳定英文短名；编辑时不能改。">
         <TextInput aria-label="指标标识" value={key} disabled={!!existing}
-                   placeholder="例如 order_amount" onChange={e => setKey(e.target.value)}/>
+                   placeholder={`例如 ${metricKeyName(objectType) || "metric"}`
+                     + `${aggregation === "count" ? "_count" : exampleField ? `_${exampleField}` : ""}`}
+                   onChange={e => setKey(e.target.value)}/>
       </Field>
       <Field label="指标名称"><TextInput aria-label="指标名称" value={name}
-        placeholder="例如 订单金额" onChange={e => setName(e.target.value)}/></Field>
+        placeholder={`例如 ${exampleName}`} onChange={e => setName(e.target.value)}/></Field>
     </div>
     <Field label="说明（可选）"><TextInput aria-label="指标说明" value={description}
       placeholder="这个指标回答什么业务问题" onChange={e => setDescription(e.target.value)}/></Field>

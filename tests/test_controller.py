@@ -47,3 +47,23 @@ def test_controller_act_writes_through_the_audited_use_case(platform):
     assert "data.run_projection" in audits
     assert "projection.run_completed" in {e["type"]
                                           for e in platform.events.list(wid)}
+
+
+def test_quiet_controller_probes_do_not_flood_audit_or_outbox(platform):
+    wid = seed_workspace(platform)
+    audits_before = [a for a in platform.ctx.audit.list(wid)
+                     if a["action"] == "controller.cycle"]
+    events_before = [e for e in platform.events.list(wid)
+                     if e["type"].startswith("controller.")]
+
+    for _ in range(3):
+        quiet = platform.controller.act(wid, "admin")
+        assert quiet["proposed"] == [] and quiet["applied"] == []
+        assert quiet["converged"] is True
+
+    audits = [a for a in platform.ctx.audit.list(wid)
+              if a["action"] == "controller.cycle"]
+    events = [e for e in platform.events.list(wid)
+              if e["type"].startswith("controller.")]
+    assert len(audits) == len(audits_before)
+    assert len(events) == len(events_before)

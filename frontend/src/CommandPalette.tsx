@@ -5,6 +5,7 @@ import {
 } from "@phosphor-icons/react";
 import { usePlatform } from "./store";
 import { navItems } from "./nav";
+import { isTopModal } from "./lib/modal";
 
 interface Item {
   id: string;
@@ -21,12 +22,50 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
+    const previousFocus = document.activeElement instanceof HTMLElement
+      ? document.activeElement : null;
+    const modalRoot = dialogRef.current?.closest<HTMLElement>(
+      '[role="dialog"][aria-modal="true"]');
     setQ(""); setActive(0);
     const t = window.setTimeout(() => input.current?.focus(), 30);
-    return () => window.clearTimeout(t);
+    const onKey = (e: KeyboardEvent) => {
+      if (!isTopModal(modalRoot)) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const root = dialogRef.current;
+      const items = root ? Array.from(root.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), ' +
+        'select:not([disabled]), textarea:not([disabled]), ' +
+        '[tabindex]:not([tabindex="-1"])'
+      )).filter(el => el.offsetParent !== null) : [];
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const current = document.activeElement;
+      if (e.shiftKey && (current === first || !root?.contains(current))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (current === last || !root?.contains(current))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener("keydown", onKey);
+      previousFocus?.focus?.();
+    };
   }, [open]);
 
   const items = useMemo<Item[]>(() => {
@@ -116,12 +155,15 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const groups = Array.from(new Set(filtered.map(i => i.group)));
 
   return (
-    <div className="cmdk-scrim" role="dialog" aria-modal="true" aria-label="命令面板"
+    <div ref={dialogRef} className="cmdk-scrim" role="dialog" aria-modal="true" aria-label="命令面板"
          onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="cmdk">
         <div className="cmdk-input">
           <MagnifyingGlass size={17} aria-hidden="true" />
           <input ref={input} value={q} aria-label="搜索页面、工作空间与命令"
+                 role="combobox" aria-expanded="true" aria-autocomplete="list"
+                 aria-controls="cmdk-list"
+                 aria-activedescendant={filtered.length ? `cmdk-opt-${active}` : undefined}
                  placeholder="搜索页面、工作空间或命令"
                  onChange={e => { setQ(e.target.value); setActive(0); }}
                  onKeyDown={e => {
@@ -132,15 +174,16 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                  }} />
           <kbd>esc</kbd>
         </div>
-        <div className="cmdk-list" role="listbox" aria-label="命令结果">
+        <div className="cmdk-list" id="cmdk-list" role="listbox" aria-label="命令结果">
           {filtered.length === 0 && <div className="cmdk-empty">没有匹配的页面或命令</div>}
           {groups.map(g => (
-            <div key={g}>
-              <div className="cmdk-group">{g}</div>
+            <div key={g} role="group" aria-label={g}>
+              <div className="cmdk-group" aria-hidden="true">{g}</div>
               {filtered.filter(i => i.group === g).map(it => {
                 const index = filtered.indexOf(it);
                 return (
                   <button key={it.id} type="button" className="cmdk-item" role="option"
+                          id={`cmdk-opt-${index}`}
                           aria-selected={index === active} data-active={index === active}
                           onMouseMove={() => setActive(index)}
                           onClick={() => choose(it)}>

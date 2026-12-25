@@ -106,7 +106,7 @@ def test_aggregate_limit_offset_and_truncation(platform, tmp_path):
     assert first["meta"]["steps"][0]["truncated"] is True
     assert first["meta"]["aggregate"]["offset"] == 0
     assert [row["plate"] for row in first["meta"]["aggregate"]["rows"]] == [
-        "鲁A12345", "鲁C·00001"]
+        "鲁A12345", "鲁C7N216"]
 
     next_plan = _bind(platform, wid, aid, spec, "page_stats", limit=2,
                       sort={"by": "total_fee", "direction": "desc"},
@@ -115,7 +115,7 @@ def test_aggregate_limit_offset_and_truncation(platform, tmp_path):
     second = platform.applications.run_query(
         wid, aid, "admin", "page_stats", params=_params())
     assert [row["plate"] for row in second["meta"]["aggregate"]["rows"]] == [
-        "鲁B67890", "鲁A88888"]
+        "鲁B67890", "鲁A9K365"]
     assert second["meta"]["aggregate"]["offset"] == 2
     assert second["meta"]["complete"] is False
     with pytest.raises(ValidationError, match="keyset cursor"):

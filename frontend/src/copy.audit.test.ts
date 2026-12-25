@@ -18,6 +18,17 @@ describe("文案审计", () => {
       "再试一次",
       "外部模型",
       "user=admin",
+      "Order.amount",
+      "order_amount",
+      "余额不足的车辆",
+      "low_balance",
+      "balance__lt",
+      "balance * 0.8",
+      "Vehicle.rebalance",
+      "属性名，如 balance",
+      "给车辆账户充值",
+      "车辆充值",
+      "recharge",
     ]) {
       expect(ALL, `不应再出现「${forbidden}」`).not.toContain(forbidden);
     }
@@ -34,5 +45,10 @@ describe("文案审计", () => {
     expect(SOURCES["./views/Capability.tsx"]).toContain("查证已生效");
     expect(SOURCES["./views/Capability.tsx"]).toContain("查证未生效");
     expect(SOURCES["./views/Capability.tsx"]).toContain("用同一幂等键重试");
+  });
+
+  it("工作台术语显示概念而不是 [object Object]", () => {
+    expect(SOURCES["./views/Workbench.tsx"]).toContain("{v.concept}");
+    expect(SOURCES["./views/Workbench.tsx"]).not.toContain("{String(v)}");
   });
 });

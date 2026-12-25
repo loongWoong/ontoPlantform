@@ -146,9 +146,9 @@ export function SecurityPeople({ wid, canManage }: {
           </Field>
           <Btn onClick={() => addMember.run()} busy={addMember.running}
                disabled={!canManage}>{<Plus size={14} />} 添加成员</Btn>
-          <div className="tablewrap auto" style={{ marginTop: 10 }}>
+          <div className="tablewrap auto" tabIndex={0} style={{ marginTop: 10 }}>
             <table className="table">
-              <thead><tr><th>成员</th><th>角色</th><th /></tr></thead>
+              <thead><tr><th>成员</th><th>角色</th><th>操作</th></tr></thead>
               <tbody>
                 {(members.data || []).map(m => (
                   <tr key={m.user}>
@@ -186,7 +186,7 @@ export function SecurityPeople({ wid, canManage }: {
           {(tree.data?.units || []).length === 0
             ? <Empty title="还没有组织单元" hint="根单元建立后，子单元按 materialized path 归属。" />
             : (
-              <div className="tablewrap auto">
+              <div className="tablewrap auto" tabIndex={0}>
                 <table className="table">
                   <thead><tr><th>路径 / 名称</th><th>成员</th><th>操作</th></tr></thead>
                   <tbody>
@@ -224,9 +224,9 @@ export function SecurityPeople({ wid, canManage }: {
           {(relations.data || []).length === 0
             ? <Empty title="还没有关系元组" hint="关系元组不会替代角色绑定，只收窄到单个资源。" />
             : (
-              <div className="tablewrap auto">
+              <div className="tablewrap auto" tabIndex={0}>
                 <table className="table">
-                  <thead><tr><th>资源</th><th>关系</th><th>主体</th><th /></tr></thead>
+                  <thead><tr><th>资源</th><th>关系</th><th>主体</th><th>操作</th></tr></thead>
                   <tbody>
                     {(relations.data || []).map((row, index) => (
                       <tr key={`${row.resource_type}/${row.resource_id}/${row.relation}/${row.subject_id}/${index}`}>
@@ -329,7 +329,7 @@ export function SecurityIntegrations({ wid, canManage }: {
   });
 
   const enqueue = useAction(async () => {
-    if (!fn.trim()) { toast("请填写能力名，例如 Vehicle.rebalance", "err"); return; }
+    if (!fn.trim()) { toast("请填写能力名，例如 Operator.settlement_scan", "err"); return; }
     await api.securityEnqueueAsync(wid, {
       function: fn.trim(), target: target.trim() || undefined,
       delay_seconds: Number(delay) || 0,
@@ -353,9 +353,9 @@ export function SecurityIntegrations({ wid, canManage }: {
           <Field label="组（逗号分隔）"><TextInput value={userGroups} onChange={e => setUserGroups(e.target.value)} placeholder="operators" /></Field>
           <Btn onClick={() => upsertUser.run()} busy={upsertUser.running}
                disabled={!canManage}>{<Plus size={14} />} 写入目录</Btn>
-          <div className="tablewrap auto" style={{ marginTop: 10 }}>
+          <div className="tablewrap auto" tabIndex={0} style={{ marginTop: 10 }}>
             <table className="table">
-              <thead><tr><th>账号</th><th>组</th><th>状态</th><th /></tr></thead>
+              <thead><tr><th>账号</th><th>组</th><th>状态</th><th>操作</th></tr></thead>
               <tbody>
                 {(users.data?.users || []).map(u => (
                   <tr key={u.user_name}>
@@ -372,12 +372,12 @@ export function SecurityIntegrations({ wid, canManage }: {
         </Card>
 
         <Card title="异步任务" sub="排期动作不是无主线程：任务保存签名上下文，执行前重算 PDP，失效即拒绝。">
-          <Field label="能力名"><TextInput value={fn} onChange={e => setFn(e.target.value)} placeholder="Vehicle.rebalance" /></Field>
-          <Field label="目标对象"><TextInput value={target} onChange={e => setTarget(e.target.value)} placeholder="Vehicle/V001" /></Field>
+          <Field label="能力名"><TextInput value={fn} onChange={e => setFn(e.target.value)} placeholder="Operator.settlement_scan" /></Field>
+          <Field label="目标对象"><TextInput value={target} onChange={e => setTarget(e.target.value)} placeholder="Operator/OP-JT" /></Field>
           <Field label="延迟（秒）"><TextInput value={delay} onChange={e => setDelay(e.target.value)} /></Field>
           <Btn onClick={() => enqueue.run()} busy={enqueue.running}
                disabled={!canManage}>排期执行</Btn>
-          <div className="tablewrap auto" style={{ marginTop: 10 }}>
+          <div className="tablewrap auto" tabIndex={0} style={{ marginTop: 10 }}>
             <table className="table">
               <thead><tr><th>任务</th><th>下次运行</th><th>结果</th></tr></thead>
               <tbody>
@@ -404,9 +404,9 @@ export function SecurityIntegrations({ wid, canManage }: {
           {(hooks.data || []).length === 0
             ? <Empty title="还没有 Webhook" hint="订阅后事件会以脱敏载荷投递。" />
             : (
-              <div className="tablewrap auto" style={{ marginTop: 10 }}>
+              <div className="tablewrap auto" tabIndex={0} style={{ marginTop: 10 }}>
                 <table className="table">
-                  <thead><tr><th>URL</th><th>事件</th><th>状态</th><th /></tr></thead>
+                  <thead><tr><th>URL</th><th>事件</th><th>状态</th><th>操作</th></tr></thead>
                   <tbody>
                     {(hooks.data || []).map(h => (
                       <tr key={h.id}>

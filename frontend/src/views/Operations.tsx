@@ -4,7 +4,7 @@ import {
   PaperPlaneTilt, ShieldCheck, WarningCircle,
 } from "@phosphor-icons/react";
 import {
-  api, type CanaryCheck, type CanaryStatus, type ControllerCycle, type ControllerProposal,
+  api, ROUTINE_EVENT_TYPES, type CanaryCheck, type CanaryStatus, type ControllerCycle, type ControllerProposal,
   type DomainEvent, type ReconcileResult, type ReleaseList, type SchedulerTask, type SloReport,
   type VerifyResult, type WorkspaceDiagnostic, type WorkspaceMetrics,
 } from "../api";
@@ -24,6 +24,7 @@ import {
   CANARY_RING_LABEL, aggregateSloStatus, canaryCheckState, deliveryStatus, statusMeta,
 } from "../lib/status";
 import { formatLocal, formatWindow } from "../lib/time";
+import { eventTypeLabel } from "../lib/auditLabels";
 
 const TABS = [
   { id: "overview", label: "概览" },
@@ -228,6 +229,7 @@ export function OperationsView() {
                 {m && (
                   <DataQuality
                     quality={m.data_quality}
+                    indicators={indicators}
                     windowSeconds={m.window_seconds ?? windowSeconds}
                     samples={slo?.indicators.success_rate?.samples}
                     minSamples={slo?.indicators.success_rate?.min_samples}
@@ -251,7 +253,7 @@ export function OperationsView() {
               <Empty title="没有已注册的后台作业" hint="调度器可能在 serve() 中启动，或当前进程未启用后台作业。" />
             )}
             {!!jobs.data?.tasks?.length && (
-              <div className="tablewrap auto">
+              <div className="tablewrap auto" tabIndex={0}>
                 <table className="table">
                   <thead>
                     <tr><th>作业</th><th>间隔</th><th>运行 / 失败</th><th>上次运行</th><th>下次计划</th><th>最近错误</th></tr>
@@ -443,7 +445,7 @@ export function OperationsView() {
             {rel.loading && <Loading />}
             {!rel.loading && !r?.releases.length && <Empty title="还没有发布" hint="先在上方切一个发布。" />}
             {!!r?.releases.length && (
-              <div className="tablewrap auto">
+              <div className="tablewrap auto" tabIndex={0}>
                 <table>
                   <thead>
                     <tr><th>发布</th><th>结构</th><th>指纹</th><th>能力</th><th>说明</th><th>时间</th><th>状态</th><th>操作</th></tr>
@@ -592,7 +594,7 @@ function RecentEvents() {
       {ev.data.map(e => (
         <div className="event-row" key={e.id}>
           <span className="event-ts">{fmtRelative(e.ts)}</span>
-          <span className="event-type">{e.type}</span>
+          <span className="event-type" title={e.type}>{eventTypeLabel(e.type)}</span>
           <span><StatusBadge status={deliveryStatus(e)} /></span>
         </div>
       ))}
@@ -607,6 +609,7 @@ function EventsTab() {
   const { wid, toast, confirm } = usePlatform();
   const [type, setType] = useState("");
   const [limit, setLimit] = useState(100);
+  const [hideRoutine, setHideRoutine] = useState(true);
   const [detail, setDetail] = useState<DomainEvent | null>(null);
   const [last, setLast] = useState<{
     dispatched: number; failed: number; skipped?: number;
@@ -614,7 +617,10 @@ function EventsTab() {
   } | null>(null);
 
   const ev = useLoad<DomainEvent[]>(
-    () => (wid ? api.events(wid, limit, type.trim()) : Promise.resolve([])), [wid, limit, type]);
+    () => (wid ? api.events(
+      wid, limit, type.trim(),
+      hideRoutine ? ROUTINE_EVENT_TYPES : [],
+    ) : Promise.resolve([])), [wid, limit, type, hideRoutine]);
   const dead = useLoad<DomainEvent[]>(
     () => (wid ? api.deadLetters(wid) : Promise.resolve([])), [wid]);
   const dispatch = useAction(async () => {
@@ -664,6 +670,11 @@ function EventsTab() {
               {[50, 100, 200, 500].map(n => <option key={n} value={n}>{n} 条</option>)}
             </Select>
           </Field>
+          <label className="flow-label">
+            <input type="checkbox" checked={hideRoutine}
+                   onChange={e => setHideRoutine(e.target.checked)} />
+            隐藏系统自动周期
+          </label>
           <div className="btn-row flat">
             <Btn size="sm" variant="subtle" onClick={ev.reload} busy={ev.loading}>刷新</Btn>
           </div>
@@ -678,16 +689,19 @@ function EventsTab() {
         )}
         {ev.error && <ErrorNote text={ev.error} onRetry={ev.reload} />}
         {ev.loading && <Loading />}
-        {!ev.loading && !ev.data?.length && <Empty title="没有匹配的事件" hint="清空类型过滤，或先去发布本体 / 同步数据。" />}
+        {!ev.loading && !ev.data?.length && <Empty title="没有匹配的事件"
+          hint={hideRoutine
+            ? "可取消「隐藏系统自动周期」，或清空类型过滤 / 先去发布本体、同步数据。"
+            : "清空类型过滤，或先去发布本体 / 同步数据。"} />}
         {!!ev.data?.length && (
-          <div className="tablewrap auto">
+          <div className="tablewrap auto" tabIndex={0}>
             <table>
               <thead><tr><th>时间</th><th>类型</th><th>聚合</th><th>执行</th><th>投递</th><th>消费者</th><th>尝试</th><th className="wrap">最后错误</th><th>操作</th></tr></thead>
               <tbody>
                 {ev.data.slice().reverse().map(e => (
                   <tr key={e.id}>
                     <td className="mono nowrap">{fmtTime(e.ts)}</td>
-                    <td className="mono">{e.type}</td>
+                    <td title={e.type}>{eventTypeLabel(e.type)}</td>
                     <td className="wrap">{e.aggregate.kind}/{e.aggregate.id}</td>
                     <td className="mono nowrap">{e.execution_id || "–"}</td>
                     <td className="nowrap"><StatusBadge status={deliveryStatus(e)} hint={e.last_error || undefined} /></td>
@@ -709,14 +723,14 @@ function EventsTab() {
         {dead.error && <ErrorNote text={dead.error} onRetry={dead.reload} />}
         {!dead.loading && !dead.data?.length && <Empty title="没有死信" hint="投递失败且放弃重试的事件才会进入这里。" />}
         {!!dead.data?.length && (
-          <div className="tablewrap auto">
+          <div className="tablewrap auto" tabIndex={0}>
             <table>
               <thead><tr><th>时间</th><th>类型</th><th>尝试</th><th className="wrap">最后错误</th><th>操作</th></tr></thead>
               <tbody>
                 {dead.data.map(e => (
                   <tr key={e.id}>
                     <td className="mono nowrap">{fmtTime(e.ts)}</td>
-                    <td className="mono">{e.type}</td>
+                    <td title={e.type}>{eventTypeLabel(e.type)}</td>
                     <td className="mono">{e.attempts}</td>
                     <td className="wrap">{e.last_error || "–"}</td>
                     <td className="nowrap"><button type="button" className="link" onClick={() => setDetail(e)}>详情</button></td>
@@ -729,7 +743,8 @@ function EventsTab() {
       </Card>
 
       {detail && (
-        <Drawer title="事件详情" sub={detail.type} onClose={() => setDetail(null)}>
+        <Drawer title="事件详情" sub={`${eventTypeLabel(detail.type)} · ${detail.type}`}
+                onClose={() => setDetail(null)}>
           <dl className="kv">
             <div className="kv-pair"><dt>事件 ID</dt><dd className="mono">{detail.id}</dd></div>
             <div className="kv-pair"><dt>发生时间</dt><dd className="mono">{fmtTime(detail.ts)}</dd></div>
@@ -827,7 +842,7 @@ function HealthTab({ objectTypes }: { objectTypes: string[] }) {
               {verify.problems.length === 0 ? (
                 <p className="muted">没有发现结构问题。</p>
               ) : (
-                <div className="tablewrap auto">
+                <div className="tablewrap auto" tabIndex={0}>
                   <table>
                     <thead><tr><th>类型</th><th>对象</th><th>问题</th><th>细节</th></tr></thead>
                     <tbody>

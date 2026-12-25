@@ -1,7 +1,7 @@
 /* Shared hierarchy for modeling, publishing and operations. */
 :root {
   --bg:#f4f7f8;--surface:#fff;--surface-2:#f8fafb;--sunken:#edf2f4;
-  --ink:#182d38;--ink-2:#354b58;--muted:#59707c;--faint:#758993;
+  --ink:#182d38;--ink-2:#354b58;--muted:#59707c;--faint:#5b707a;
   --line:#dce5e9;--line-soft:#eaf0f2;--line-strong:#becdd4;--code-bg:#edf3f6;
   --green-ink:#106652;--green-bg:#e3f4ec;--blue-ink:#225d79;--blue-bg:#e7f3f9;
   --accent:#086858;--nav-w:222px;--stage-width:94%;
@@ -44,6 +44,7 @@ input[type=checkbox] {width:16px;height:16px;flex:none;accent-color:var(--accent
 .model-tree button[aria-pressed=false] {background:transparent}
 .model-tree button[aria-pressed=false]:hover {background:var(--sunken)}
 .model-tree button[aria-pressed=true],.model-tree button[aria-pressed=true]:hover {color:var(--accent);background:#e0f1eb}
+.model-tree button[aria-pressed=true] small {color:inherit}
 .model-tree button>svg {flex:none}
 .model-studio article {padding:25px;min-width:0}
 .model-title,.model-facts,.model-facts span,.model-link,.model-studio footer,.property-main,.transition-row {display:flex;align-items:center;gap:12px}
@@ -108,3 +109,4 @@ input[type=checkbox] {width:16px;height:16px;flex:none;accent-color:var(--accent
 body:has(.drawer) .toasts {bottom:auto;top:12px;right:auto;left:12px;pointer-events:none}
 body:has(.drawer) .toast button {pointer-events:auto}
 @media(max-width:800px){body:has(.drawer) .toasts {top:auto;bottom:88px}}
+.model-studio td.model-prop-name { white-space: nowrap; word-break: normal; overflow-wrap: normal; }

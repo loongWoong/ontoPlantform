@@ -381,21 +381,27 @@ class SqliteAuditLog:
                 ),
             )
 
-    def list(self, workspace_id: str | None = None, limit: int = 100) -> list[dict]:
+    def list(self, workspace_id: str | None = None, limit: int = 100,
+             exclude_actions: list[str] | None = None) -> list[dict]:
+        excluded = sorted({str(action) for action in (exclude_actions or [])
+                           if str(action)})
+        where: list[str] = []
+        args: list[object] = []
+        if workspace_id is not None:
+            where.append("workspace_id IS ?")
+            args.append(workspace_id)
+        if excluded:
+            where.append("action NOT IN (" + ",".join("?" for _ in excluded) + ")")
+            args.extend(excluded)
+        sql = ("SELECT ts, actor, workspace_id, tenant_id, action, target, detail "
+               "FROM audit_log")
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY seq DESC LIMIT ?"
+        args.append(limit)
         lock = self._repository._lock if self._repository is not None else self._lock
         with lock:
-            if workspace_id is None:
-                rows = self._conn.execute(
-                    "SELECT ts, actor, workspace_id, tenant_id, action, target, detail "
-                    "FROM audit_log ORDER BY seq DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT ts, actor, workspace_id, tenant_id, action, target, detail "
-                    "FROM audit_log WHERE workspace_id IS ? ORDER BY seq DESC LIMIT ?",
-                    (workspace_id, limit),
-                ).fetchall()
+            rows = self._conn.execute(sql, tuple(args)).fetchall()
         return [
             {
                 "ts": r[0], "actor": r[1], "workspace_id": r[2],

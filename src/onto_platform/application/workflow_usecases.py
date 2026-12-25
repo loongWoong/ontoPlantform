@@ -15,6 +15,9 @@ persistence without a new migration.
 
 from __future__ import annotations
 
+import re
+from datetime import date, datetime, timedelta
+
 from .common import ApplicationContext, active_ontology_row
 from ..domain.ontology.model import Ontology
 from ..domain.ontology.validation import validate_ontology
@@ -58,6 +61,210 @@ def _positive_int(value, default: int) -> int:
         return max(1, int(value))
     except (TypeError, ValueError):
         return default
+
+
+_SAMPLE_PLATES = ("鲁A7K216", "鲁B6T381")
+_SAMPLE_OBJECT_NAMES = (
+    (("lessee", "承租", "客户"), ("济南鲁通物流有限公司", "青岛海程冷链有限公司")),
+    (("equipment", "device", "设备", "租赁物"), ("数控龙门铣床", "冷链仓储机组")),
+    (("operator", "运营单位"), ("山东高速集团有限公司", "青岛高速集团有限公司")),
+    (("station", "收费站", "站点"), ("济南西收费站", "青岛东收费站")),
+    (("section", "road", "路段"), ("济青高速北段", "济南绕城高速西线")),
+    (("contract", "合同"), ("2026年度设备融资租赁合同", "2025年度仓储设备租赁合同")),
+    (("alert", "预警"), ("租金逾期风险预警", "设备状态异常预警")),
+    (("vehicle", "车辆", "car"), ("鲁A7K216", "鲁B6T381")),
+    (("person", "人员", "用户"), ("周明远", "宋雨桐")),
+)
+
+
+def _sample_enum(meta: dict) -> list[str]:
+    raw = meta.get("enum")
+    if isinstance(raw, list):
+        values = [str(value) for value in raw if str(value).strip()]
+        if values:
+            return values
+    description = str(meta.get("description") or "")
+    match = re.search(r"[：:]\s*([^。；;\n]+)", description)
+    if not match:
+        return []
+    clause = match.group(1).strip()
+    if len(clause) > 80 or not re.search(r"[/、|]", clause):
+        return []
+    values = [part.strip() for part in re.split(r"\s*[/、|]\s*", clause)
+              if part.strip()]
+    if 2 <= len(values) <= 12 and all(len(value) <= 24 for value in values):
+        return values
+    return []
+
+
+def _sample_label(object_type: str, object_description: str,
+                  field: str, index: int) -> str:
+    hint = f"{object_type} {object_description} {field}".lower()
+    for words, values in _SAMPLE_OBJECT_NAMES:
+        if any(word.lower() in hint for word in words):
+            return values[index % len(values)]
+    base = object_description or object_type or "业务对象"
+    return f"{base} A" if index == 0 else f"{base} B"
+
+
+def _sample_number(field: str, meta: dict, index: int, integer: bool):
+    name = field.lower()
+    if "credit_score" in name or name == "score" or name.endswith("_score"):
+        value = 86 if index == 0 else 73
+    elif any(token in name for token in ("rate", "ratio", "percent")):
+        value = 0.85 if index == 0 else 0.72
+    elif "balance" in name:
+        value = 128.5 if index == 0 else 36.0
+    elif any(token in name for token in ("amount", "price", "cost", "rent",
+                                         "fee", "payable", "receivable",
+                                         "value", "salary", "budget")):
+        value = 12800.0 if index == 0 else 5600.0
+    elif "length_km" in name or name == "distance":
+        value = 30.0 if index == 0 else 18.5
+    elif "days" in name:
+        value = 0 if index == 0 else 12
+    elif any(token in name for token in ("count", "quantity", "qty", "total")):
+        value = 12 if index == 0 else 7
+    elif "year" in name:
+        value = 2025 if index == 0 else 2026
+    elif "month" in name:
+        value = 10 if index == 0 else 11
+    elif "age" in name:
+        value = 34 if index == 0 else 47
+    elif "seat" in name or "axle" in name:
+        value = 5 if index == 0 else 2
+    else:
+        value = 12 if integer else (128.5 if index == 0 else 45.0)
+    try:
+        if meta.get("minimum") is not None:
+            value = max(value, float(meta["minimum"]))
+        if meta.get("maximum") is not None:
+            value = min(value, float(meta["maximum"]))
+    except (TypeError, ValueError):
+        pass
+    return int(round(value)) if integer else round(float(value), 2)
+
+
+def _sample_datetime(field: str, kind: str, index: int) -> str:
+    name = field.lower()
+    if "start" in name:
+        offset = -180 - index * 30
+    elif "end" in name or "expire" in name:
+        offset = 300 - index * 30
+    elif "due" in name:
+        offset = -6 if index == 0 else 12
+    elif "paid" in name:
+        offset = -8 if index == 0 else 4
+    elif any(token in name for token in ("raised", "created", "issued")):
+        offset = -3 - index
+    elif "updated" in name:
+        offset = 0
+    else:
+        offset = -index * 2
+    day = date.today() + timedelta(days=offset)
+    moment = datetime.combine(day, datetime.min.time()).replace(
+        hour=9 if index == 0 else 14, minute=20 if index == 0 else 35)
+    if kind == "date":
+        return moment.date().isoformat()
+    return moment.isoformat(timespec="seconds")
+
+
+def _sample_text_value(object_type: str, object_description: str,
+                       field: str, meta: dict, index: int) -> str:
+    name = field.lower()
+    description = str(meta.get("description") or "")
+    hint = f"{object_type} {object_description} {name} {description}".lower()
+    if "plate" in hint or "车牌" in description or "号牌" in description:
+        return _SAMPLE_PLATES[index % len(_SAMPLE_PLATES)]
+    if "phone" in name or "mobile" in name or "tel" in name \
+            or "手机" in description or "电话" in description:
+        return ("13805311234", "13953102876")[index % 2]
+    if "email" in name or "邮箱" in description:
+        return ("ops@lutong-logistics.cn", "finance@haicheng-coldchain.cn")[index % 2]
+    if "url" in name or "website" in name:
+        return ("https://www.lutong-logistics.cn/", "https://www.haicheng-coldchain.cn/")[index % 2]
+    if "province" in name or name in {"region", "area"}:
+        return ("山东省", "山东省")[index % 2]
+    if "city" in name:
+        return ("济南市", "青岛市")[index % 2]
+    if "address" in name or "address" in description:
+        return ("山东省济南市历下区经十路 10567 号",
+                "山东省青岛市市南区香港中路 76 号")[index % 2]
+    if any(token in hint for token in ("status", "state", "状态")):
+        if any(token in hint for token in ("station", "收费站")):
+            return ("congested", "free")[index % 2]
+        if any(token in hint for token in ("contract", "合同")):
+            return ("active", "overdue")[index % 2]
+        if any(token in hint for token in ("alert", "预警")):
+            return ("open", "closed")[index % 2]
+        return ("active", "pending")[index % 2]
+    if any(token in hint for token in ("risk", "severity", "等级", "级别")):
+        return ("medium", "high")[index % 2]
+    if "owner_type" in name or "所有人类型" in description:
+        return ("个人", "企业")[index % 2]
+    if "direction" in name:
+        return ("entry", "exit")[index % 2]
+    if "lane_type" in name:
+        return ("ETC", "MTC")[index % 2]
+    if "basis" in name:
+        return ("里程×费率", "按次计费")[index % 2]
+    if "currency" in name:
+        return ("CNY", "CNY")[index % 2]
+    if "period" in name:
+        today = date.today()
+        previous = (today.year * 12 + today.month - 2)
+        return (f"{today.year:04d}-{today.month:02d}",
+                f"{previous // 12:04d}-{previous % 12 + 1:02d}")[index % 2]
+    if any(token in hint for token in ("type", "category", "kind", "分类", "类型")):
+        if "vehicle" in hint or "车辆" in hint:
+            return ("客车", "货车")[index % 2]
+        if "equipment" in hint or "设备" in hint:
+            return ("机床", "运输设备")[index % 2]
+        return ("常规", "专项")[index % 2]
+    if any(token in name for token in ("description", "remark", "note", "summary")):
+        return ("按合同约定正常执行，资料齐全。",
+                "客户近期回款延迟，已安排跟进。")[index % 2]
+    if "reason" in name:
+        return ("客户回款延迟", "设备巡检发现异常")[index % 2]
+    if "title" in name or name.endswith("_name") or name == "name":
+        return _sample_label(object_type, object_description, field, index)
+    if name == "code" or name.endswith("_code") or name == "no" \
+            or name.endswith("_no"):
+        prefix = re.sub(r"[^a-z0-9]", "", object_type.lower())[:4].upper() or "REC"
+        return f"{prefix}-{index + 1:04d}"
+    if name == "id" or name.endswith("_id"):
+        prefix = re.sub(r"[^a-z0-9]", "", name.removesuffix("_id"))[:4].upper() or "REC"
+        return f"{prefix}-{index + 1:04d}"
+    if name.endswith("_by") or name in {"owner", "assignee", "reviewer"}:
+        return ("admin", "admin")[index % 2]
+    if "date" in name or "time" in name:
+        return _sample_datetime(field, "date" if name.endswith("_date") else "datetime", index)
+    return ("常规", "专项")[index % 2]
+
+
+def _sample_property_value(object_type: str, object_description: str,
+                           field: str, meta: dict, index: int):
+    meta = meta if isinstance(meta, dict) else {}
+    values = _sample_enum(meta)
+    if values:
+        return values[index % len(values)]
+    if meta.get("default") is not None:
+        return meta["default"]
+    kind = str(meta.get("type") or "string").lower()
+    if kind == "boolean":
+        return index == 0
+    if kind in {"integer", "int"}:
+        return _sample_number(field, meta, index, True)
+    if kind in {"number", "float", "decimal"}:
+        return _sample_number(field, meta, index, False)
+    if kind in {"date", "datetime", "timestamp"}:
+        return _sample_datetime(field, "date" if kind == "date" else "datetime",
+                                index)
+    if kind in {"array", "list"}:
+        return []
+    if kind == "object":
+        return {}
+    return _sample_text_value(object_type, object_description, field, meta, index)
 
 
 class WorkflowUseCases:
@@ -597,23 +804,51 @@ class WorkflowUseCases:
         return {"deleted": sample_id}
 
     def _sample_template(self, ontology: dict) -> dict:
+        object_specs = ontology.get("objects") or {}
         objects: dict[str, list[dict]] = {}
-        for name, spec in (ontology.get("objects") or {}).items():
+        for name, spec in object_specs.items():
             props = spec.get("properties") or {}
-            example: dict = {"id": f"{name}-1"}
-            for prop, meta in props.items():
-                kind = str((meta or {}).get("type") or "string")
-                example[prop] = {
-                    "string": "示例", "number": 0, "integer": 0,
-                    "boolean": True, "datetime": "2026-01-01T00:00:00",
-                    "array": [], "object": {},
-                }.get(kind, "示例")
-            objects[name] = [example]
+            identity = [str(item) for item in (spec.get("identity") or [])
+                        if str(item) in props]
+            rows: list[dict] = []
+            for index in range(2):
+                row = {
+                    prop: _sample_property_value(
+                        name, str(spec.get("description") or ""),
+                        prop, meta, index)
+                    for prop, meta in props.items()
+                }
+                key = ""
+                if identity:
+                    key = str(row.get(identity[0]) or "").strip()
+                rows.append({"id": key or f"{name}-{index + 1}", **row})
+            objects[name] = rows
+
+        relations: list[dict] = []
+        for relation_name, relation in (
+                ontology.get("relations") or {}).items():
+            source_type = str(relation.get("source") or "")
+            target_type = str(relation.get("target") or "")
+            sources = objects.get(source_type) or []
+            targets = objects.get(target_type) or []
+            if not sources or not targets:
+                continue
+            for index in range(min(2, len(sources), len(targets))):
+                source = sources[index % len(sources)]
+                target = targets[index % len(targets)]
+                if source_type == target_type and len(targets) > 1 and index == 0:
+                    target = targets[1]
+                relations.append({
+                    "name": relation_name,
+                    "source": f"{source_type}/{source['id']}",
+                    "target": f"{target_type}/{target['id']}",
+                })
+
         return {
-            "name": "第一组样例",
-            "description": "由当前本体生成的空白样例，替换成业务里真实的几条实例。",
+            "name": "业务样例集",
+            "description": "按当前本体字段类型与语义生成的演示数据；请替换成脱敏后的业务实例。",
             "objects": objects,
-            "relations": [],
+            "relations": relations,
         }
 
     # ------------------------------------------------------------------

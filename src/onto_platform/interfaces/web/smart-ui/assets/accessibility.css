@@ -1,0 +1,7 @@
+/* Darken the standalone SmartUI secondary tokens to meet WCAG AA (4.5:1)
+   on its warm/graded backgrounds: deep, surface, soft and clay-soft. */
+:root {
+  --muted: #665f54;
+  --muted-2: #686157;
+  --clay: #854c39;
+}

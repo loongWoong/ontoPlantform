@@ -45,6 +45,17 @@ def _assert_tool_contract(result: dict, allowed: set[str]):
     assert all("rows" in bundle["viewPayloads"][name] for name in queries)
     assert mutations == set(compiled["permissions"]["allowed"]) == allowed
     assert set(compiled["toolsInProgram"]) == queries | mutations
+    # The browser "业务视图"/"动作审计" shortcuts open the tools inspector,
+    # which calls tool.roles.join(...) for every row.  Every compiled tool
+    # (query and mutation, both built and AI-recompiled) must carry labels.
+    decisions = {item["actionId"]: item for item in
+                 compiled["permissions"]["decisions"]}
+    for tool in tools:
+        assert isinstance(tool.get("roles"), list) and tool["roles"], tool
+        if tool["kind"] == "mutation":
+            assert tool["roles"] == decisions[tool["name"]]["roles"]
+        else:
+            assert tool["roles"] == compiled["permissions"]["callerRoles"]
     closure = compiled["artifacts"]["toolClosure"]
     assert closure["closed"] is True
     assert set(closure["programTools"]) == queries | mutations
@@ -122,6 +133,7 @@ def test_historical_blueprint_recompiles_against_current_data(platform, workspac
     assert row["status"] == "succeeded", row.get("error")
     first = generation_view(platform, workspace_id, "admin", row["id"])
     first_hash = first["compiled"]["programHash"]
+    assert all(tool.get("roles") for tool in first["compiled"]["tools"])
     assert first["bundle"]["identity"]["plate"] == "鲁A12345"
     assert "100" in [fact["value"] for fact in first["bundle"]["identity"]["facts"]]
 

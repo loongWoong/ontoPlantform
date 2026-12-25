@@ -153,10 +153,13 @@ class InMemoryAuditLog:
         with self._lock:
             self._entries.append(dict(entry))
 
-    def list(self, workspace_id: str | None = None, limit: int = 100) -> list[dict]:
+    def list(self, workspace_id: str | None = None, limit: int = 100,
+             exclude_actions: list[str] | None = None) -> list[dict]:
+        excluded = {str(action) for action in (exclude_actions or [])}
         with self._lock:
             entries = [
                 e for e in self._entries
-                if workspace_id is None or e.get("workspace_id") == workspace_id
+                if (workspace_id is None or e.get("workspace_id") == workspace_id)
+                and e.get("action") not in excluded
             ]
             return [dict(e) for e in entries[-limit:]]

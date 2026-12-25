@@ -108,7 +108,7 @@ def main() -> None:
             {"name": "vehicles", "config": {"rows": [
                 {"vid": "V001", "plate": "鲁A12345", "balance": 100},
                 {"vid": "V002", "plate": "鲁B67890", "balance": 20},
-                {"vid": "V003", "plate": "鲁C·00001", "balance": 55},
+                {"vid": "V003", "plate": "鲁C7N216", "balance": 55},
             ]}},
             {"name": "stations", "config": {"rows": [
                 {"sid": "ST001", "name": "济南西收费站", "status": "congested"},

@@ -42,7 +42,7 @@ python examples/highway_settlement/demo.py --db /tmp/hs.db
 
 | 类型 | 数量 | 说明 |
 |---|---|---|
-| Operator | 3 | 山东高速 / 交通投资 / 青岛高速 |
+| Operator | 3 | 山东高速集团有限公司 / 山东交通投资集团有限公司 / 青岛高速集团有限公司 |
 | Section | 5 | 各路段长度、费率不同 |
 | Gantry | 10 | 每路段 2 个门架 |
 | Vehicle | 5 | 客车/货车 |
@@ -51,7 +51,12 @@ python examples/highway_settlement/demo.py --db /tmp/hs.db
 | Settlement | 3 | 每运营单位一张 2026-11 结算单 |
 
 **账实一致**：通行费合计 = 清分合计 = **244.5**；按运营单位：
-山东高速 payable=90.0、交通投资 payable=121.5、青岛高速 payable=33.0。
+山东高速集团有限公司 payable=90.0、山东交通投资集团有限公司 payable=121.5、
+青岛高速集团有限公司 payable=33.0。
+
+样本字段按业务语义补充了说明、单位、枚举和类型：`ts` 是 `datetime`（含时分秒），
+车牌采用标准七位号牌格式，运营单位使用工商登记全称，里程/费率/金额带单位与
+非负约束。数据仍是固定、可复现的演示样本，不会连接真实收费系统。
 
 ## 演示了什么
 

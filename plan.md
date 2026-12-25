@@ -1,5 +1,7 @@
 # 本体平台功能补全与验收基准
 
+> 下一版本进入 [AI 原生交互迭代计划](docs/plan-next-ai-native.md)。新版独立跟踪能力覆盖、人机接力、新人体验和弱模型稳定性。下文保留本版实施与验收历史。
+
 本文作为后续开发、评审和回归验收的共同基准。范围覆盖本体建模、Zero-ETL、对象运行时、规则与指标、智能视图、业务动作、应用发布及治理。
 
 ## 1. 如何使用
@@ -762,3 +764,193 @@ python3 tests/manual/plan_probe.py
 - 全量：后端 **1475 passed, 3 skipped**（仅缺 `rdflib`）；前端 115 passed；`pip check` 无冲突；`git diff --check` 通过。
 
 剩余差距：未暴露 identity_directory、SCIM、MFA、break-glass、tenant 管理与低层 dispatcher/verifier/controller/事件日志内部（它们保留各自认证/控制台/HTTP 路径）；`platform_manage` 是域白名单 use-case 调度器，不是任意 HTTP/Python 执行；read/write 分类按 action 名保守推断，少数读语义（rules.evaluate、metric.evaluate、data.test_source 等）走 write 分类，专用只读工具仍可无确认使用；未做 Streamable HTTP/多 workspace 切换；skill 仍以仓库目录形式交付，未安装到 DSH profile。
+
+## 36. 2026-12-25 缺陷修复（智能视图工具面板空白）
+
+症状：智能视图的侧栏「业务视图」「动作审计」点击后整页空白。二者都打开同一个 `tools`
+inspector；渲染器逐行执行 `tool.roles.join(" / ")`，但 `compile_smart_ui` /
+`compile_smart_ui_blueprint` 的 `compiled.tools[]` 只有 name/kind/description/
+inputSchema，没有 `roles`。渲染期 `TypeError` 使 React 整棵子树卸载，表现为空白。
+
+修复：在 `bridge._decorate_compiled_tool_roles()` 给每个 tool 补齐 `roles`：
+mutation 取 `permissions.decisions[actionId].roles`，query 取
+`permissions.callerRoles`；在 `compile_smart_ui` 和 AI Studio 重新编译
+`compile_smart_ui_blueprint` 两条出口统一调用，并保留外部引擎兼容。
+`tests/test_smart_ui_engine_contract.py` 对 deterministic、viewer 与
+generation_view 的 tools 角色字段加回归断言。全量 1475 passed, 3 skipped；
+前端 115 passed；`git diff --check` 通过。
+
+## 37. 2026-12-25 演示示例数据真实化
+
+修复示例数据“字段形态不符合语义”的问题，覆盖四条用户路径：
+
+- `examples/highway_settlement/demo.py`：号牌改为合法中国车牌（如 `鲁C7N216`，
+  去掉带间隔点的 `鲁C·00001`），运营单位用工商全称，地区统一到省/市；
+  `ts` 由字符串改为 `datetime`，时间改为带秒的离散样本；金额/里程/费率补充
+  `unit`/`minimum`，分类和状态补充 `enum`，同时补充 `Vehicle.plate` 字段与
+  对应映射。保持 244.5 元账实一致与全部对象计数不变。顺带修复运行结束因
+  局部 `objects` 变量未返回导致的 `NameError`，README 同步更新。
+- `examples/toll/data/build_db.py` 与 `examples/traffic/demo.py`：替换顺序号
+  式假号牌为合法、多样号牌；toll 样例的 84 行/138 边/计数保持。
+- 数据页「插入样例」：改为符合字段特征的静态数据，号牌合法、站点有真实
+  名称/行政区划代码/省/状态，车辆带车型与所有人类型。
+- 本体工程流样例模板：`_sample_template()` 不再把所有 string 写成“示例”、
+  number 写成 0。按 property `enum`/描述/类型生成两行字段相关的值（车牌、
+  电话、邮箱、日期时间、金额、状态等）；根据 identity 生成引用，自动生成
+  本体关系样例；生成结果可直接经 `add_sample` 校验通过。
+- 新增 `tests/test_highway_demo_data.py`（2 项：形态约束 + 内存全链路运行），
+  [test_workflow.py](tests/test_workflow.py) 新增样例模板回归；
+  `tests/test_query_pushdown.py` 更新号牌断言。全量 **1478 passed, 3 skipped**；
+  前端 115 passed + `tsc --noEmit` + `npm run build` 通过。
+
+## 38. 2026-12-25 前端易用性迭代 Round 1
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。修复：工作空间名白字白底、智能视图统计卡缺 `.stat-row` 布局、工作台“项待办”与业务待办混淆、SLO/目标英文空样本 reason、AI 视图未开始显示排队中、AI 助手车辆占位不随本体、能力函数名断词、按钮 accessible name、对象集合标签歧义、选中对象提示低对比度、aside 地标与 segmented hint 对比度。桌面 axe 13/13 页面清零，390px 无页面级横向溢出；前端 115 tests + tsc + build，后端新增 SLO 中文 reason 回归断言。
+
+## 39. 2026-12-25 前端易用性迭代 Round 2
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。修复：权限数据范围 AST 的人读条件摘要；Drawer accessible name + 进入焦点 + Tab 陷阱 + Esc + 恢复焦点；确认框默认聚焦取消并支持 Esc/Tab 循环；390px 属性名不再断词；健康 controller 周期不再写审计/outbox（从失败恢复或无提议时保留），新增 controller 静默周期测试。
+
+## 40. 2026-12-25 前端易用性迭代 Round 3
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。为审计/事件列表 API 增加 exclude_actions/exclude_types（先过滤再 limit，memory+SQLite+EventLog），UI 默认隐藏 controller 日常周期并给出可逆勾选；工作台/对象总览/能力确认/操作记录/事件页/近期事件统一改用。metrics.events_unrouted 排除 controller.converged 心跳（8917→16）。新增 tests/test_audit_noise_filter.py 4 项，全量 1484 passed, 3 skipped；axe 14 个页面/关键 Tab clean。
+
+## 41. 2026-12-25 前端易用性迭代 Round 4
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。指标空态/表单占位符改为从当前本体生成（去掉 Order.amount/order_amount/订单金额）；AI 抽屉与应用智能体目标去掉不存在的车辆余额例子；copy.audit 加禁用词。命令面板增加 Tab 焦点陷阱与关闭后焦点恢复，.cmdk-group 对比度修到 muted token。前端 115 tests/build/tsc 通过；15 个页面/关键 Tab 的 axe 复核 clean，打开态命令面板 axe clean。
+
+## 42. 2026-12-25 前端易用性迭代 Round 5
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。390px 移动端 axe 发现 `operations`、`security` 的横向滚动表格无法键盘聚焦（scrollable-region-focusable）；为 Operations/Security/SecurityPeople/ApplicationPages 共 16 个手写 `.tablewrap.auto` 补 tabIndex={0}。移动端 15/15 页面 axe clean，实测焦点进入表格后 ArrowRight 使 scrollLeft 0→40；前端 115 tests/build 通过。
+
+## 43. 2026-12-25 前端易用性迭代 Round 6
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。新增 lib/auditLabels.ts 把常见审计动作/事件目录转为中文短标签（未知码原码回退），接入工作台最近活动/事件流、设置操作记录、对象审计、能力执行审计、运行事件页；原始码在 title/次要行保留。新增 2 项标签单测，前端 117 passed；桌面+390px 各 15 页面 axe clean，移动端无横向溢出。
+
+## 44. 2026-12-25 前端易用性迭代 Round 7
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。补扫二级 Tab（移动 40 / 桌面 31）后发现：Settings 系统自检 h1→h3 跳级改 h2；SecurityPeople/Security 5 处空操作列表头改「操作」；AI视图生成记录副标题 .studio-row-sub 从 --faint 改 --muted 修对比度。所有二级视图 axe clean；前端 117 tests/build 通过。
+
+## 45. 2026-12-25 前端易用性迭代 Round 8
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。SPA 增加按当前页面/工作空间更新 document.title；导航/工作空间切换时 scrollTo(0,0)，但保留审计 focus 定位例外。验证 320px 顶层及二级 Tab 无横向溢出；1440/390 顶层 15/15 axe clean；前端 117 tests/build 通过。
+
+## 46. 2026-12-25 前端易用性迭代 Round 9
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。ErrorNote/Field error 与若干原始错误条补 role=alert；公共 Btn busy 增加 aria-busy。空指标保存验证 role=alert 出现并保持抽屉；节流请求验证处理中 aria-busy/disabled 与完成清除。1440/390 顶层各 15/15 axe clean，前端 117 tests/build 通过。
+
+## 47. 2026-12-25 前端易用性迭代 Round 10
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。移动端关闭态侧栏 visibility:hidden 移出 Tab 顺序；nav-burger 加 aria-expanded/aria-controls；打开导航时记录 opener、聚焦当前导航项并 Tab 循环，关闭恢复 opener。实测屏外 13 个按钮消失、焦点循环与 Esc 恢复正确。768 顶层截图巡检无溢出；1440/390 各 15/15 axe clean，前端 117 tests/build 通过。
+
+## 48. 2026-12-25 前端易用性迭代 Round 11
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。全局 keydown 为 role=tablist 增加 ArrowLeft/ArrowRight 循环、Home/End 并激活目标 Tab；设置分区与本体对象详情实测通过。前端 117 tests/build 通过。
+
+## 49. 2026-12-25 前端易用性迭代 Round 12
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。AIView/StateBrowser 无名 tablist 补 aria-label。修对象详情卡 Loading：ObjectDrawer 改用 state/history 精准查，changes_for 在 redaction 前按 ref 过滤；visible_changes/API changes 支持并默认 limit=200。修复前 history 15s 超时，修复后 0.26s、详情 2.3s 打开；tests/test_history* 14 通过，全量 1486 passed,3 skipped；前端 117 tests/build。
+
+## 50. 2026-12-25 前端易用性迭代 Round 13
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。StateBrowser 变更流水抽出 ChangeItems：默认显示前12项+展开其余N项/收起，summary 改中性“共N条记录”，修正新增按钮间无分隔的文本粘连。默认 Tab 焦点从51降为12+1；展开前后 axe clean；前端 117 tests/build 通过。
+
+## 51. 2026-12-25 前端易用性迭代 Round 14
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。能力模板从固定 balance/passes 改为按目标对象本体动态生成（数值字段/实际关系/只读 fallback）；修复新建能力参数删除按钮 aria-label 与可见「移除」不一致的 label-content-name-mismatch。打开态 axe 桌面/390 clean；前端 117 tests/build 通过。
+
+## 52. 2026-12-25 前端易用性迭代 Round 15
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。新增 contractExampleFor，能力表单的契约示例按当前目标对象的真实字段生成（Section.length_km 数值增量、Operator.name unchanged、未选对象空骨架）；CONTRACT_EXAMPLE 保留兼容。前端 118 tests/build 通过。
+
+## 53. 2026-12-25 前端易用性迭代 Round 16
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。清理剩余硬编码 balance 示例：应用查询动态占位、FilterRowEditor 默认属性名、派生表达式 amount、身份异步任务真实能力/对象、页面过滤 amount__lt；copy.audit 增加禁用词。前端 118 tests/build 通过。
+
+## 54. 2026-12-25 前端易用性迭代 Round 17
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。修复工作台本体术语把 VocabTerm 对象 String(v) 成 [object Object] 的问题，改渲染 v.concept；copy.audit 加回归断言；扫描全站无 object Object。前端 119 tests/build 通过。
+
+## 55. 2026-12-25 前端易用性迭代 Round 18
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。Workbench 使用驱动三张统计卡的 foot 由 intelligence.ask/intelligence.agent/capability.invoke 改为 auditActionLabel 中文标签。前端 119 tests/build 通过。
+
+## 56. 2026-12-25 前端易用性迭代 Round 19
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。历史 redaction pass 内加 visibility（ref+属性快照）与当前对象缓存，修 Round12 遗留的初始 change stream 5s 延迟；端点 5.35s→1.72-1.83s，history 0.26→0.16s，UI 0.82s ready。history* 14 passed，全量 1486 passed,3 skipped。
+
+## 57. 2026-12-25 前端易用性迭代 Round 20
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。ListProjections 从 projection_run 聚合补 last_check_at/last_change_at；Data 页“最近检查/最近变更”不再恒为未返回，空态改尚未检查/尚无变更。新增断言；全量 1487 passed,3 skipped；前端 119 tests/build。
+
+## 58. 2026-12-25 前端易用性迭代 Round 21
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。DataQuality 支持 indicators 回退，Workbench/Operations 传入 metrics.indicators，投递异常显示未路由16/死信0而非未返回；新增 2 项组件测试，前端 121 passed。
+
+## 59. 2026-12-25 前端易用性迭代 Round 22
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。Security 仅 active tab 输出存在的 aria-controls 并移除重复局部箭头处理；全局 Tab 键盘逻辑支持焦点在 tablist 容器时从 selected tab 导航。前端 121 tests/build 通过。
+
+## 60. 2026-12-25 前端易用性迭代 Round 23
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。新增 lib/modal.ts topModal/isTopModal；Drawer/Confirm/CommandPalette 的 Esc+Tab 仅 topmost 响应，App Esc 不再关闭底层 AI 抽屉并只在无 modal 时关移动导航，CmdK 在 modal 打开时不叠开 palette。嵌套确认框 Tab/两阶段 Esc 实测修复。
+
+## 61. 2026-12-25 前端易用性迭代 Round 24
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。Field 用 useId 为直接输入控件生成/复用 id，label htmlFor 真正关联，保留 aria-label；新增 2 项 Field 组件测试，前端 123 passed/18 文件；点击 label 聚焦 input，axe 顶层仍 clean。
+
+## 62. 2026-12-25 前端易用性迭代 Round 25
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。Field hint/error 生成 id 并由直接输入控件 aria-describedby 引用，error 时加 aria-invalid；保留原有描述引用。新增 Field 第3测试，前端 124 passed/18 files。
+
+## 63. 2026-12-25 前端易用性迭代 Round 26
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。公共 Drawer 增加通用 dirty 快照/input+change/drawer-body button 变化检测；dirty 时 Esc/遮罩/X 弹 ConfirmDialog 放弃确认，未改直关，保存成功不受影响。实测指标表单完整路径；前端 124 tests/build。
+
+## 64. 2026-12-25 前端易用性迭代 Round 27
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。临时空工作空间审查：新增 emptyWorkspace helper 并在 Workbench 过滤预期空态错误（不再误报部分概览失败），SmartUI/AIView 空本体不再标接口不可用，Capability 旧充值示例改通用文案；copy.audit 加旧词。空态审查对象已删除；前端 126 passed/19 files。
+
+## 65. 2026-12-25 前端易用性迭代 Round 28
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。ErrorNote 增加 tone warn/retryLabel；SmartUI/AIView/Metrics 对空本体用 amber role=status + 去创建本体 CTA，真实错误仍 alert/重试。临时空空间实测 CTA 跳 ontology；已删除。新增 2 测试，前端 128 passed/20 files。
+
+## 66. 2026-12-25 前端易用性迭代 Round 29
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。直接 axe standalone /smart-ui/ 发现 60 对比度 + 4 region 失败：新增 accessibility.css 重设 muted/muted-2/clay AA 色并用 index 加载，观察脚本给 .question-bar aria-label 业务提问。1440/390 axe clean；新增 static a11y 测试；全量后端 1489 passed/3 skipped；前端 128 passed。
+
+## 67. 2026-12-25 前端易用性迭代 Round 30
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。standalone SmartUI inspector：aside→div role=dialog aria-modal、关闭图标 aria-label、JS URL bump；新增 accessibility.js focus→close、Tab trap、Esc close + trigger focus restore，bundle 回退时 role=region。drawer 开/关 axe clean，Tab/Esc/focus 实测；静态断言+全量 1490 passed/3 skipped。下一轮：identity popover button-name/region。
+
+## 68. 2026-12-25 前端易用性迭代 Round 31
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。SmartUI identity popover：div role=dialog aria-modal aria-label、close aria-label；accessibility.js 抽通用 overlay guard 支持两个 dialog（preferred focus、Tab trap、Esc、focus restore、role-chip aria-controls/haspopup），bundle v3 / a11y.js v2。popover axe clean、10 Tab 留内、Esc 恢复 role-chip；inspector 无回归；全量 1491 passed/3 skipped。
+
+## 69. 2026-12-25 前端易用性迭代 Round 32
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。axe 不检 placeholder::placeholder；实际 studio.css --faint #758993 低对比。styles.css faint→#706a60，studio.css faint→#5b707a；computed placeholder rgb(91,112,122) 白底。新增 CSS token AA 测试（两层/全背景），前端 21 files/129 passed；Settings axe clean。
+
+## 70. 2026-12-25 前端易用性迭代 Round 33
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。App 路由变化后从侧栏/nav-burger/旧内容/body 发起时 focus 新页 #main-content h1（避开 topbar 控件/modal/audit focus），命令面板切页也聚焦 h1；SideNav 增加 onNavigate 关移动菜单，修当前页点击菜单不关。前端 129 tests/build。
+
+## 71. 2026-12-25 前端易用性迭代 Round 34
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。ToastStack 外层固定 role=status 改为按 toast kind：err alert、其余 status，aria-atomic；export ToastStack 并新增测试。实测 Settings 空名提交 toast.err role=alert。前端 130 passed/22 files。
+
+## 72. 2026-12-25 前端易用性迭代 Round 35
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。CommandPalette 输入框 combobox+expanded+autocomplete+controls+activedescendant；listbox id、option id，分组 role=group/aria-label 且视觉标题 aria-hidden。ArrowDown 指向并选中 opt1，空查询移除 activedescendant；axe clean。前端 130 tests/build。
+
+## 73. 2026-12-25 前端易用性迭代 Round 36
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。SmartUI AI 生成台数据范围 listbox：6 个 option 均 Tab 可达→ roving tabindex 仅1个0，支持 ↑↓/Home/End，搜索输入↑进入首个 option；无结果 fallback。前端 130 tests/build。
+
+## 74. 2026-12-25 前端易用性迭代 Round 37
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。Shell 全局 MutationObserver 给所有 tablist 做 roving tabindex：仅 selected/可用 tab tabIndex0，其余 -1；跟随 click/Arrow/抽屉内 tab 更新。多页扫描各 list 恰好 1 个 zero；Settings ArrowRight 转移。前端 130 tests/build。
+
+## 75. 2026-12-25 前端易用性迭代 Round 38
+
+记录见 [frontend-usability-iteration.md](docs/frontend-usability-iteration.md)。回归扫描 1440/390 axe 15 页 clean；320 Workbench 溢出18px（audit-row button nowrap）→ .audit-row white-space normal，再扫15页全部 scrollWidth<=320。前端130 tests/build。

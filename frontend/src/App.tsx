@@ -1,4 +1,4 @@
-import { lazy, Suspense, Component, useEffect, useState, type ReactElement, type ReactNode } from "react";
+import { lazy, Suspense, Component, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
   CaretRight, Command as CommandIcon, Graph, MagnifyingGlass,
   SidebarSimple, Sparkle, SquaresFour,
@@ -9,6 +9,7 @@ import { Btn, Select, Tag, Loading } from "./ui";
 import { AiDrawer } from "./views/AiDrawer";
 import { CommandPalette } from "./CommandPalette";
 import { NAV, PAGE_LABEL } from "./nav";
+import { topModal } from "./lib/modal";
 import { Workbench } from "./views/Workbench";
 import { OntologyView } from "./views/Ontology";
 import { DataView } from "./views/Data";
@@ -74,31 +75,152 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { err: Error | nu
 }
 
 function Shell() {
-  const { nav, wid, go, params, setAiOpen, aiOpen } = usePlatform();  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(LS.collapsed) === "1");
+  const { nav, wid, workspaceName, go, params, setAiOpen, aiOpen } = usePlatform();
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem(LS.collapsed) === "1");
   const [palette, setPalette] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
+  const routeRef = useRef({ nav, wid });
   const View = VIEWS[nav] || Workbench;
   const needsWorkspace = nav !== "workbench" && nav !== "settings";
 
   useEffect(() => { localStorage.setItem(LS.collapsed, collapsed ? "1" : "0"); }, [collapsed]);
   useEffect(() => { setNavOpen(false); }, [nav]);
   useEffect(() => {
+    const page = PAGE_LABEL[nav] || "";
+    document.title = [page, workspaceName, "OntoPlatform"].filter(Boolean).join(" · ");
+  }, [nav, workspaceName]);
+  useEffect(() => {
+    if (!navOpen) return;
+    const side = document.querySelector<HTMLElement>(".side");
+    const focusables = () => side ? Array.from(side.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), ' +
+      'select:not([disabled]), textarea:not([disabled]), ' +
+      '[tabindex]:not([tabindex="-1"])'
+    )).filter(el => el.offsetParent !== null) : [];
+    const previousFocus = document.activeElement instanceof HTMLElement
+      ? document.activeElement : null;
+    const current = document.querySelector<HTMLElement>(
+      ".side .nav-item[aria-current='page']") || focusables()[0];
+    current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const items = focusables();
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !side?.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !side?.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      previousFocus?.focus?.();
+    };
+  }, [navOpen]);
+  useEffect(() => {
+    // A hash-only route change keeps the old page's scroll position; start
+    // the next page at its heading. Audit focus links scroll to their row
+    // after loading instead, so do not reset over that explicit target.
+    if (!params.focus) window.scrollTo(0, 0);
+  }, [nav, wid]);                         // params focus intentionally read at transition
+  useEffect(() => {
+    const previous = routeRef.current;
+    routeRef.current = { nav, wid };
+    if (previous.nav === nav && previous.wid === wid) return;
+    const active = document.activeElement instanceof HTMLElement
+      ? document.activeElement : null;
+    const fromSidebar = active === document.body
+      || !!active?.closest(".side")
+      || !!active?.closest(".nav-burger")
+      || !!active?.closest("#main-content");
+    if (!fromSidebar || topModal() || params.focus) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (topModal() || params.focus) return;
+      const heading = document.querySelector<HTMLElement>(
+        "#main-content h1, #main-content h2");
+      if (!heading) return;
+      if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+      heading.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [nav, wid]);
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette(p => !p); }
-      if (e.key === "Escape") { setPalette(false); setAiOpen(false); setNavOpen(false); }
+      const top = topModal();
+      const commandOpen = top?.classList.contains("cmdk-scrim") === true;
+      if (mod && e.key.toLowerCase() === "k" && (!top || commandOpen)) {
+        e.preventDefault(); setPalette(p => !p);
+      }
+      if (e.key === "Escape" && !top) setNavOpen(false);
+      if (mod || e.altKey) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      const focusedTab = target?.closest<HTMLElement>('[role="tab"]') || null;
+      const list = focusedTab?.closest<HTMLElement>('[role="tablist"]')
+        || (target?.getAttribute("role") === "tablist" ? target : null);
+      if (!list) return;
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      const tabs = Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'))
+        .filter(item => item.closest('[role="tablist"]') === list
+          && !item.hasAttribute("disabled"));
+      const tab = focusedTab
+        || tabs.find(item => item.getAttribute("aria-selected") === "true")
+        || tabs[0];
+      if (!tab) return;
+      const index = tabs.indexOf(tab);
+      if (index < 0) return;
+      const next = e.key === "ArrowLeft" ? (index - 1 + tabs.length) % tabs.length
+        : e.key === "ArrowRight" ? (index + 1) % tabs.length
+        : e.key === "Home" ? 0 : tabs.length - 1;
+      e.preventDefault();
+      tabs[next].focus();
+      tabs[next].click();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setAiOpen]);
+  }, []);
+  useEffect(() => {
+    // Every tablist is one Tab stop: the selected tab (or the first usable
+    // one) is reachable, and the arrow keys move between the rest.
+    const syncTabs = () => {
+      document.querySelectorAll<HTMLElement>('[role="tablist"]').forEach(list => {
+        const tabs = Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'))
+          .filter(item => item.closest('[role="tablist"]') === list);
+        if (!tabs.length) return;
+        const selected = tabs.find(tab => tab.getAttribute("aria-selected") === "true"
+          && !tab.hasAttribute("disabled"))
+          || tabs.find(tab => !tab.hasAttribute("disabled"))
+          || tabs[0];
+        tabs.forEach(tab => {
+          const next = tab === selected ? 0 : -1;
+          if (tab.tabIndex !== next) tab.tabIndex = next;
+        });
+      });
+    };
+    const observer = new MutationObserver(syncTabs);
+    observer.observe(document.body, {
+      subtree: true, childList: true, attributes: true,
+      attributeFilter: ["aria-selected", "disabled"],
+    });
+    syncTabs();
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <div className={"app" + (collapsed ? " nav-collapsed" : "") + (navOpen ? " nav-open" : "")}>
       <a className="skip-link" href="#main-content">跳到主内容</a>
       {navOpen && <button type="button" className="nav-scrim" aria-label="关闭导航" onClick={() => setNavOpen(false)} />}
-      <SideNav collapsed={collapsed} toggle={() => setCollapsed(c => !c)} />
+      <SideNav collapsed={collapsed} toggle={() => setCollapsed(c => !c)}
+               onNavigate={() => setNavOpen(false)} />
       <div className="main">
-        <TopBar onMenu={() => setNavOpen(o => !o)} onSearch={() => setPalette(true)} />
+        <TopBar navOpen={navOpen} onMenu={() => setNavOpen(o => !o)}
+                onSearch={() => setPalette(true)} />
         <main className="content" id="main-content">
           {needsWorkspace && !wid ? (
             <div className="card narrow-card">
@@ -134,10 +256,12 @@ function Shell() {
   );
 }
 
-function SideNav({ collapsed, toggle }: { collapsed: boolean; toggle: () => void }) {
+function SideNav({ collapsed, toggle, onNavigate }: {
+  collapsed: boolean; toggle: () => void; onNavigate: () => void;
+}) {
   const { nav, go, workspaceName, wid, objectTypes, completeness } = usePlatform();
   return (
-    <aside className="side">
+    <aside className="side" aria-label="平台导航">
       <div className="brand">
         <span className="brand-mark" aria-hidden="true">
           <Graph size={17} weight="bold" />
@@ -150,7 +274,7 @@ function SideNav({ collapsed, toggle }: { collapsed: boolean; toggle: () => void
         )}
       </div>
 
-      <nav aria-label="主导航">
+      <nav id="primary-nav" aria-label="主导航">
         {NAV.map((g, i) => (
           <div key={i}>
             {!!g.group && !collapsed && <div className="nav-group">{g.group}</div>}
@@ -158,7 +282,7 @@ function SideNav({ collapsed, toggle }: { collapsed: boolean; toggle: () => void
               const missingOntology = it.id === "ontology" && completeness?.object_types === 0;
               return (
                 <button key={it.id} type="button" className="nav-item" data-active={nav === it.id}
-                        onClick={() => go(it.id)} title={collapsed ? it.label : undefined}
+                        onClick={() => { onNavigate(); go(it.id); }} title={collapsed ? it.label : undefined}
                         aria-current={nav === it.id ? "page" : undefined}>
                   <span className="nav-ico" aria-hidden="true">{it.icon}</span>
                   {!collapsed && <span className="nav-label">{it.label}</span>}
@@ -196,7 +320,9 @@ function SideNav({ collapsed, toggle }: { collapsed: boolean; toggle: () => void
   );
 }
 
-function TopBar({ onMenu, onSearch }: { onMenu: () => void; onSearch: () => void }) {
+function TopBar({ onMenu, onSearch, navOpen }: {
+  onMenu: () => void; onSearch: () => void; navOpen: boolean;
+}) {
   const { nav, workspaces, wid, setWorkspace, online, version, llm, llmReady, toast } = usePlatform();
   const { run, running } = useAction(async () => {
     const h = await api.health();
@@ -213,7 +339,9 @@ function TopBar({ onMenu, onSearch }: { onMenu: () => void; onSearch: () => void
 
   return (
     <header className="top">
-      <button type="button" className="nav-burger" onClick={onMenu} aria-label="打开导航">
+      <button type="button" className="nav-burger" onClick={onMenu}
+              aria-label={navOpen ? "关闭导航" : "打开导航"}
+              aria-expanded={navOpen} aria-controls="primary-nav">
         <SquaresFour size={17} />
       </button>
       <label className="top-ws" htmlFor="ws-select">工作空间</label>

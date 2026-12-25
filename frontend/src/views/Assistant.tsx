@@ -28,6 +28,7 @@ export function AssistantView() {
     objectTypes[0] ? `${objectTypes[0]} 之间是什么关系？` : "",
     "这个业务世界里都能做什么动作？",
   ].filter(Boolean);
+  const sampleType = objectTypes[0] || "";
 
   return (
     <>
@@ -50,8 +51,13 @@ export function AssistantView() {
       <div className="layout cols-2">
         <Card title="问业务世界" sub="用业务语言提问，回答里会列出依据。">
           <form className="panel-form" onSubmit={e => { e.preventDefault(); void run(); }}>
-            <Field label="你的问题" hint="例如「余额不足的车辆有哪些？」「Vehicle/V001 现在什么情况？」">
-              <TextInput value={question} placeholder="余额不足的车辆有哪些？" onChange={e => setQuestion(e.target.value)} />
+            <Field label="你的问题"
+                   hint={sampleType
+                     ? `例如「${sampleType} 都有哪些？」「${sampleType}/… 现在什么情况？」`
+                     : "先发布本体，也可以直接问这个业务世界里能做哪些动作。"}>
+              <TextInput value={question}
+                         placeholder={sampleType ? `${sampleType} 都有哪些？` : "这个业务世界能做什么？"}
+                         onChange={e => setQuestion(e.target.value)} />
             </Field>
             <div className="btn-row">
               <Btn type="submit" busy={running}><Sparkle size={14} /> 提问</Btn>
@@ -182,6 +188,7 @@ function GoalRunner() {
   }, [wid, goal, steps, llm, objectTypes, contextRef, contextSet]);
 
   const status = run ? executionStatus(run) : null;
+  const sampleType = objectTypes[0] || "对象";
   return (
     <Card title="交给它一件事" sub="不是问答，是让它自己规划：观察 → 行动 → 结论；结论以任务状态与完成校验为准。"
           aside={<Tag kind={llm.mode === "demo" ? "warn" : "plain"}>
@@ -189,13 +196,17 @@ function GoalRunner() {
           </Tag>}>
       <form className="panel-form" onSubmit={e => { e.preventDefault(); void fire(); }}>
         <Field label="业务目标" hint="写业务意图，不要写步骤；步骤由它自己规划。">
-          <TextInput value={goal} placeholder="检查余额不足的车辆，并给出处置建议" onChange={e => setGoal(e.target.value)} />
+          <TextInput value={goal}
+                     placeholder={objectTypes[0]
+                       ? `检查一个 ${sampleType} 的异常并给出处置建议`
+                       : "说明你要完成的业务任务"}
+                     onChange={e => setGoal(e.target.value)} />
         </Field>
         <Field label="最多步数" hint="步数越多越聪明，也越慢。">
           <TextInput className="w-xs" type="number" min={1} max={24} value={steps} onChange={e => setSteps(e.target.value)} />
         </Field>
         <Field label="引用当前对象" hint="可选：Type/Id，多个用逗号分隔；平台会按当前身份读取并脱敏。">
-          <TextInput value={contextRef} placeholder="Vehicle/V002"
+          <TextInput value={contextRef} placeholder={`${sampleType}/标识`}
                      onChange={e => setContextRef(e.target.value)} />
         </Field>
         <Field label="引用对象集合" hint="可选：已保存的对象集合，读取时按当前身份重新查询。">

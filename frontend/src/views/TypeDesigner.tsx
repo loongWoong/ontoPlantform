@@ -76,8 +76,8 @@ export function TypeDesigner({wid,name="",spec,names,onSaved,onClose}:{
             </div>
             {expanded===i&&<div className="flow-grid">
               <Field label="属性说明"><TextInput value={r.description||""} onChange={e=>update(i,{description:e.target.value})}/></Field>
-              <Field label="派生表达式" hint="只读，例如 balance * 0.8；可引用同对象其他非派生属性">
-                <TextInput placeholder="balance * 0.8" value={r.derived||""} onChange={e=>update(i,{derived:e.target.value})}/>
+              <Field label="派生表达式" hint="只读，例如 amount * 0.8；可引用同对象其他非派生属性">
+                <TextInput placeholder="amount * 0.8" value={r.derived||""} onChange={e=>update(i,{derived:e.target.value})}/>
               </Field>
               <Field label="计量单位"><TextInput value={r.unit||""} onChange={e=>update(i,{unit:e.target.value})}/></Field>
               <Field label="枚举值"><TextInput placeholder="逗号分隔或 JSON 数组" value={r.enumText} onChange={e=>update(i,{enumText:e.target.value})}/></Field>

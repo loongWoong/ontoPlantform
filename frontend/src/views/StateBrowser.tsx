@@ -80,6 +80,7 @@ import { ValueView } from "../components/ValueView";
 import { LineageDrawer } from "../components/LineageDrawer";
 import { formatLocal, toUtcIso } from "../lib/time";
 import { valuePreview } from "../lib/value";
+import { auditActionLabel } from "../lib/auditLabels";
 
 export function StateView() {
   const { wid, objectTypes, params, go } = usePlatform();
@@ -323,10 +324,8 @@ function ObjectDrawer({ ref_, onClose, onMutated, onDeleted,schema,trail,onFollo
       const items = await api.related(wid, ref_, r.name, direction);
       return { relation: r.name, direction, items };
     }));
-    const all = await api.changes(wid, 0).catch(() => [] as ChangeEvent[]);
-    const touches = (e: ChangeEvent) => (e.changes || []).some(c =>
-      [c.object, c.source, c.target, c.ref].some(v => typeof v === "string" && v === ref_));
-    const changes = all.filter(touches).slice(-12);
+    const history = await api.history(wid, ref_, 12).catch(() => null);
+    const changes = (history?.changes || []).slice(-12);
     return { obj, related, changes, evaluations:snapshot?.evaluations,
       recommendations: snapshot?.recommendations, conflicts: snapshot?.conflicts,
       ruleOrder: snapshot?.rule_order };
@@ -410,7 +409,7 @@ function ObjectDrawer({ ref_, onClose, onMutated, onDeleted,schema,trail,onFollo
             <b>外部只读对象，不能执行写操作</b>
             <div>该对象缺少合法写入能力：业务动作、编辑和删除已禁用。需要写回时，请先配置经过授权的投影或写入能力。</div>
           </div>}
-          <div className="subtabs" role="tablist" tabIndex={0}>
+          <div className="subtabs" role="tablist" tabIndex={0} aria-label="对象详情分区">
             {([["overview", "总览"], ["props", "属性"], ["rules", "业务规则"], ["related", `关系 ${related.length}`], ["changes", `相关记录 ${changes.length}`], ["asof", "历史回读"]] as const)
               .map(([k, l]) => (
                 <button key={k} type="button" role="tab" disabled={editing} aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>
@@ -661,6 +660,36 @@ function summarize(e: ChangeEvent): string {
   }).join("；");
 }
 
+function ChangeItems({ changes, onOpenObject }: {
+  changes: ChangeEvent["changes"];
+  onOpenObject: (ref: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const limit = 12;
+  const shown = expanded ? changes : changes.slice(0, limit);
+  const hidden = changes.length - limit;
+  return <>
+    {shown.map((c, i) => {
+      const obj = String(c.object || "");
+      let item;
+      if (c.kind === "set_property") {
+        item = <>{obj}.{String(c.property)}: <ValueView value={c.old} compact /> → <b><ValueView value={c.new} compact /></b></>;
+      } else if (c.kind === "link") {
+        item = <>{String(c.source)} –{String(c.relation)}→ {String(c.target)}</>;
+      } else if (c.kind === "create_object") {
+        item = <button type="button" className="link" onClick={() => onOpenObject(obj)}>新增 {obj}</button>;
+      } else {
+        item = <ValueView value={c} compact />;
+      }
+      return <span key={i}>{item}{"　"}</span>;
+    })}
+    {hidden > 0 && <button type="button" className="link" aria-expanded={expanded}
+      onClick={() => setExpanded(value => !value)}>
+      {expanded ? "收起变更" : `展开其余 ${hidden} 项变更`}
+    </button>}
+  </>;
+}
+
 function ChangesPanel({ onOpenObject }: { onOpenObject: (ref: string) => void }) {
   const { wid } = usePlatform();
   const [live, setLive] = useState(false);
@@ -673,7 +702,7 @@ function ChangesPanel({ onOpenObject }: { onOpenObject: (ref: string) => void })
     if (pending.current) return;
     pending.current = true;
     try {
-      const batch = await api.changes(wid, seq.current);
+      const batch = await api.changes(wid, seq.current, 200);
       if (batch.length) {
         seq.current = batch[batch.length - 1].seq;
         setEvents(prev => [...prev, ...batch].slice(-200));
@@ -701,7 +730,7 @@ function ChangesPanel({ onOpenObject }: { onOpenObject: (ref: string) => void })
           </>}>
       {!events.length && <Empty title="暂无变更" hint="同步数据或执行能力后，这里会出现记录。" />}
       {!!events.length && (
-        <Collapsible label={`展开 ${events.length} 条记录 · 涉及 ${objects.size} 个对象`} defaultOpen>
+        <Collapsible label={`共 ${events.length} 条记录 · 涉及 ${objects.size} 个对象`} defaultOpen>
           <TableWrap>
             <table>
               <thead><tr><th>序号</th><th>来源</th><th className="wrap">改动</th></tr></thead>
@@ -711,16 +740,7 @@ function ChangesPanel({ onOpenObject }: { onOpenObject: (ref: string) => void })
                     <td className="nowrap mono">{e.seq}</td>
                     <td className="nowrap"><Tag kind={e.source === "invoke" ? "ok" : "plain"}>{e.source}{e.function ? ` · ${e.function}` : ""}</Tag></td>
                     <td className="wrap" title={summarize(e)}>
-                      {(e.changes || []).map((c, i) => {
-                        const obj = String(c.object || "");
-                        if (c.kind === "set_property")
-                          return <span key={i}>{obj}.{String(c.property)}: <ValueView value={c.old} compact /> → <b><ValueView value={c.new} compact /></b>{"　"}</span>;
-                        if (c.kind === "link")
-                          return <span key={i}>{String(c.source)} –{String(c.relation)}→ {String(c.target)}{"　"}</span>;
-                        if (c.kind === "create_object")
-                          return <button key={i} type="button" className="link" onClick={() => onOpenObject(obj)}>新增 {obj}</button>;
-                        return <span key={i}><ValueView value={c} compact /></span>;
-                      })}
+                      <ChangeItems changes={e.changes || []} onOpenObject={onOpenObject}/>
                     </td>
                   </tr>
                 ))}
@@ -870,7 +890,9 @@ function ObjectOverview({ wid, obj, ref_, schema, related, changes, evaluations 
                   <tr key={`${event.ts}:${event.action}:${index}`}>
                     <td className="nowrap mono">{formatLocal(event.ts)}</td>
                     <td className="nowrap">{event.actor}</td>
-                    <td className="nowrap">{event.action}</td>
+                    <td className="nowrap">
+                      <span title={event.action}>{auditActionLabel(event.action)}</span>
+                    </td>
                     <td className="wrap">{JSON.stringify(event.detail || {}).slice(0, 180)}</td>
                   </tr>
                 ))}

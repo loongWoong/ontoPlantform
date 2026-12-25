@@ -29,7 +29,7 @@ export function ObjectSets({wid,type,plans,filters,ready,onOpen}: {
   },[selected,name,ready,wid,type,filters]);
   if (apps.error) return <ErrorNote text={apps.error} onRetry={apps.reload}/>;
   return <details className="flow-section">
-    <summary>对象集合 · {sets.length}</summary>
+    <summary>已保存的对象集合 · {sets.length}</summary>
     {sets.map(({app,q})=><div key={app.id+q.alias} className="flow-heading">
       <Btn size="sm" variant="link" onClick={()=>onOpen(app.id,q.alias)}>{q.title}</Btn>
       <small>{app.name} · {JSON.stringify(q.filters)}</small>

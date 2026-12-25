@@ -11,6 +11,7 @@
 .object-list button small {display:block;margin-top:3px}
 .object-list button:hover,.object-line div button:hover {background:var(--sunken)}
 .object-list button[aria-pressed=true] {background:#e1ede9;color:#175346;font-weight:600}
+.object-list button[aria-pressed=true] small {color:#175346}
 .object-props,.object-line div {display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0}
 .object-props {margin-bottom:20px}
 .object-props>span,.object-line div button {background:var(--surface-2);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font-size:12px;overflow-wrap:anywhere;max-width:100%}

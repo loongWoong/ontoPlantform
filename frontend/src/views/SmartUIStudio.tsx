@@ -964,7 +964,7 @@ export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory
 
   return (
     <div className="studio-grid">
-      <aside className="studio-left">
+      <aside className="studio-left" aria-label="视图生成参数">
         <Card
           title="描述你想要的视图"
           sub="模型只提议蓝图，平台负责裁决与编译；不会执行模型生成的代码。"
@@ -1038,12 +1038,36 @@ export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory
                 aria-label="搜索数据范围实例"
                 placeholder={`搜索${focusObject ? ` ${focusObject} ` : ""}实例值或名称`}
                 onChange={(event) => setEntityQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowDown") return;
+                  const first = event.currentTarget.closest(".studio-focus")
+                    ?.querySelector<HTMLButtonElement>('.studio-focus-options [role="option"]');
+                  if (!first) return;
+                  event.preventDefault();
+                  first.focus();
+                }}
               />
-              <div className="studio-focus-options" role="listbox" aria-label="数据范围实例">
+              <div className="studio-focus-options" role="listbox" aria-label="数据范围实例"
+                   onKeyDown={(event) => {
+                     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+                     const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                       '[role="option"]'));
+                     if (!options.length) return;
+                     const index = options.indexOf(document.activeElement as HTMLButtonElement);
+                     const next = event.key === "Home" ? 0
+                       : event.key === "End" ? options.length - 1
+                       : event.key === "ArrowDown" ? Math.min(index + 1, options.length - 1)
+                       : Math.max(index - 1, 0);
+                     event.preventDefault();
+                     options[next]?.focus();
+                   }}>
                 <button
                   type="button"
                   role="option"
                   aria-selected={!focus}
+                  tabIndex={!focus || !entities.some(item =>
+                    focus?.objectType === item.objectType
+                    && focus?.key === item.key && focus?.value === item.value) ? 0 : -1}
                   className={`studio-focus-option ${!focus ? "is-active" : ""}`}
                   onClick={() => setFocus(null)}
                 >
@@ -1059,6 +1083,7 @@ export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory
                       type="button"
                       role="option"
                       aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
                       className={`studio-focus-option ${selected ? "is-active" : ""}`}
                       onClick={() => setFocus(item)}
                     >
@@ -1335,12 +1360,12 @@ export function SmartUIStudio({ wid, meta, generationId, onSelect, onOpenHistory
         ) : null}
       </section>
 
-      <aside className="studio-right">
+      <aside className="studio-right" aria-label="生成过程与结果">
         <Card
           title="生成过程"
-          aside={<Tag kind={statusTagKind(generation?.status || "queued")}>
-            {STATUS_LABEL[generation?.status || "queued"]}
-          </Tag>}
+          aside={generation
+            ? <Tag kind={statusTagKind(generation.status)}>{STATUS_LABEL[generation.status]}</Tag>
+            : <Tag kind="plain">未开始</Tag>}
         >
           {generation ? <StepList generation={generation} /> : <p className="studio-empty-text">生成后显示上下文、提议、裁决、编译五个步骤。</p>}
           {generation ? (

@@ -891,7 +891,7 @@ export function OntologyWorkflow({
                   <Area rows={8} value={importText} onChange={event => setImportText(event.target.value)}
                         placeholder={"code,question,priority,expected_kind,expected_value,query_kind,object_type\nCQ-01,有多少车辆？,P0,row_count,2,fixture,Vehicle"} />
                 </Field>
-                {importError && <div className="banner err">{importError}</div>}
+                {importError && <div className="banner err" role="alert">{importError}</div>}
                 <div className="btn-row">
                   <Btn busy={busy === "cq-import"} onClick={importCqs}><CheckCircle size={14} /> 导入到本轮</Btn>
                   <Btn variant="subtle" onClick={() => exportCqs("csv")}>导出 CSV</Btn>
@@ -1015,7 +1015,7 @@ export function OntologyWorkflow({
                     <Area rows={2} value={cqForm.rationale} onChange={event => setCqForm({ ...cqForm, rationale: event.target.value })} />
                   </Field>
                 </div>
-                {cqError && <div className="banner err">{cqError}</div>}
+                {cqError && <div className="banner err" role="alert">{cqError}</div>}
                 <div className="btn-row">
                   <Btn busy={busy === "cq"} onClick={saveCq}><CheckCircle size={14} /> 保存 CQ</Btn>
                   <Btn variant="subtle" onClick={() => setCqOpen(false)}>取消</Btn>
@@ -1171,7 +1171,7 @@ export function OntologyWorkflow({
                     <Area rows={4} value={sampleForm.relations} onChange={event => setSampleForm({ ...sampleForm, relations: event.target.value })} />
                   </Field>
                 </div>
-                {sampleError && <div className="banner err">{sampleError}</div>}
+                {sampleError && <div className="banner err" role="alert">{sampleError}</div>}
                 <div className="btn-row">
                   <Btn busy={busy === "sample"} onClick={saveSample}><CheckCircle size={14} /> 保存样例</Btn>
                   <Btn variant="subtle" onClick={() => setSampleForm(sampleDraft(detail))}>重新生成模板</Btn>

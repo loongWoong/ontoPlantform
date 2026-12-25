@@ -8,7 +8,7 @@ reconciliation - just counters the console and ``GET /metrics`` expose.
 from __future__ import annotations
 
 from .common import ApplicationContext
-from .events import EventLog
+from .events import EventLog, ROUTINE_EVENT_TYPES
 from .releases import current_release
 
 #: the documented indicator set (order is the API contract)
@@ -81,7 +81,8 @@ class WorkspaceMetrics:
             "events_pending": len(self._events.pending(workspace_id)),
             "events_unrouted": sum(
                 1 for e in ctx.repo.list("event", workspace_id)
-                if e.get("delivery") == "no_subscribers"),
+                if e.get("delivery") == "no_subscribers"
+                and e.get("type") not in ROUTINE_EVENT_TYPES),
             "events_dead_lettered": len(self._events.dead_letters(workspace_id)),
             "projections_total": len(ctx.repo.list("projection", workspace_id)),
             "changes_total": _last_change_seq(ctx, workspace_id),

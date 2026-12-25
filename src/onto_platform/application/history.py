@@ -15,6 +15,7 @@ than silently returning a wrong answer.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 
 from ..errors import AccessDeniedError, ValidationError
@@ -40,22 +41,28 @@ class StateHistory:
                     limit: int = 50) -> dict:
         self._ctx.require(actor, workspace_id, "viewer")
         gateway = self._ctx.gateway_for(workspace_id)
-        redacted = self.redact_changes(
-            workspace_id, actor, gateway.observe_changes(0))
-        entries = []
-        for entry in redacted:
-            touches = [c for c in entry.get("changes") or []
-                       if ref in (c.get("object"), c.get("source"), c.get("target"))]
+        # Filter the large workspace stream down to entries that touch this
+        # object before applying row-scope/field-mask redaction.  Redaction
+        # calls the policy engine for every property change, so doing it for
+        # the whole retained stream made opening one object's drawer slow
+        # (a few thousand unrelated changes caused the request to time out).
+        matching = []
+        for entry in gateway.observe_changes(0):
+            touches = [
+                change for change in entry.get("changes") or []
+                if isinstance(change, dict)
+                and ref in (change.get("object"), change.get("source"),
+                            change.get("target"))
+            ]
             if touches:
-                entries.append({"seq": entry["seq"], "ts": entry.get("ts"),
-                                "source": entry.get("source"),
-                                "changes": touches})
+                matching.append({**entry, "changes": touches})
+        entries = self.redact_changes(workspace_id, actor, matching)
         head = entries[-1]["seq"] if entries else 0
         return {"ref": ref, "changes": entries[-limit:] if limit else entries,
                 "head_seq": head, "oldest_seq": gateway.oldest_change_seq()}
 
     def visible_changes(self, workspace_id: str, actor: str,
-                        after: int = 0) -> list[dict]:
+                        after: int = 0, limit: int = 0) -> list[dict]:
         """Workspace change stream after the same read policy as object reads.
 
         Property values in changes are history too: a reader who cannot see
@@ -65,7 +72,7 @@ class StateHistory:
         self._ctx.require(actor, workspace_id, "viewer")
         gateway = self._ctx.gateway_for(workspace_id)
         return self.redact_changes(
-            workspace_id, actor, gateway.observe_changes(after))
+            workspace_id, actor, gateway.observe_changes(after, limit))
 
     def visible_properties(self, workspace_id: str, actor: str, ref: str,
                             properties: dict) -> dict | None:
@@ -91,29 +98,44 @@ class StateHistory:
             return entries
         gateway = self._ctx.gateway_for(workspace_id)
         result: list[dict] = []
+        visible_cache: dict[tuple[str, str], dict | None] = {}
+        current_cache: dict[str, dict | None] = {}
+
+        def visible(ref: str, props: dict) -> dict | None:
+            # The same object appears in many initial create/link changes.
+            # Reuse one policy decision per (ref, property snapshot) for this
+            # redaction pass instead of re-running the PDP for every mention.
+            key = (str(ref), json.dumps(
+                props or {}, ensure_ascii=False, sort_keys=True, default=str))
+            if key not in visible_cache:
+                visible_cache[key] = self.visible_properties(
+                    workspace_id, actor, str(ref), props or {})
+            return visible_cache[key]
+
+        def current(ref: str) -> dict | None:
+            if ref not in current_cache:
+                current_cache[ref] = gateway.get_object(ref)
+            return current_cache[ref]
 
         def redact(change: dict) -> dict | None:
             kind = change.get("kind")
             if kind == "create_object":
-                props = self.visible_properties(
-                    workspace_id, actor, change.get("object", ""),
-                    change.get("properties") or {})
+                props = visible(
+                    str(change.get("object", "")), change.get("properties") or {})
                 if props is None:
                     return None
                 return {**change, "properties": props}
             if kind == "set_property":
                 ref = str(change.get("object") or "")
                 prop = str(change.get("property") or "")
-                current = gateway.get_object(ref) or {}
-                base = dict(current.get("properties") or {})
+                current_obj = current(ref) or {}
+                base = dict(current_obj.get("properties") or {})
                 old_props = dict(base)
                 new_props = dict(base)
                 old_props[prop] = change.get("old")
                 new_props[prop] = change.get("new")
-                visible_old = self.visible_properties(
-                    workspace_id, actor, ref, old_props)
-                visible_new = self.visible_properties(
-                    workspace_id, actor, ref, new_props)
+                visible_old = visible(ref, old_props)
+                visible_new = visible(ref, new_props)
                 if visible_old is None or visible_new is None:
                     return None
                 out = {**change}
@@ -133,18 +155,16 @@ class StateHistory:
             if kind in {"link", "unlink"}:
                 for endpoint in ("source", "target"):
                     ref = str(change.get(endpoint) or "")
-                    current = gateway.get_object(ref)
-                    if current is None:
+                    current_obj = current(ref)
+                    if current_obj is None:
                         return None
-                    if self.visible_properties(
-                            workspace_id, actor, ref,
-                            current.get("properties") or {}) is None:
+                    if visible(ref, current_obj.get("properties") or {}) is None:
                         return None
                 return dict(change)
             if kind == "delete_object":
                 if "properties" in change:
-                    props = self.visible_properties(
-                        workspace_id, actor, change.get("object", ""),
+                    props = visible(
+                        str(change.get("object", "")),
                         change.get("properties") or {})
                     if props is None:
                         return None

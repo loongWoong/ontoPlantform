@@ -94,11 +94,11 @@ class ServiceLevels:
         age = self._projection_age_seconds(runs, now)
         if not runs:
             indicators["projection_age_seconds"] = _not_applicable(
-                "no projection configured")
+                "尚未配置投影")
         elif age is None:
             indicators["projection_age_seconds"] = _indicator(
                 None, self.targets["freshness_seconds"], "<=", 0,
-                status="no_data", reason="projection has never run")
+                status="no_data", reason="投影尚未运行")
         else:
             indicators["projection_age_seconds"] = _gauge_indicator(
                 age, self.targets["freshness_seconds"], "<=", 1)
@@ -119,9 +119,9 @@ class ServiceLevels:
             "ok": (not breached and decided > 0
                    and indicators["success_rate"]["status"] == "ok"),
             "reason": (
-                "no samples in the evaluation window" if not executions
-                else "insufficient samples" if blocked
-                else "one or more indicators breached" if breached
+                "评估窗口内没有样本" if not executions
+                else "样本不足" if blocked
+                else "存在越线指标" if breached
                 else None),
         }
 
@@ -184,11 +184,11 @@ def _rate_indicator(value, target, direction: str, samples: int,
                     min_samples: int) -> dict:
     if not samples:
         return _indicator(None, target, direction, 0, "no_data",
-                          "no samples in the evaluation window",
+                          "评估窗口内没有样本",
                           min_samples=min_samples)
     if samples < min_samples:
         return _indicator(value, target, direction, samples, "insufficient",
-                          f"{samples} samples, at least {min_samples} required",
+                          f"仅 {samples} 个样本，至少需要 {min_samples} 个",
                           min_samples=min_samples)
     ok = value >= target if direction == ">=" else value <= target
     return _indicator(value, target, direction, samples,

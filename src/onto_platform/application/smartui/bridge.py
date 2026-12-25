@@ -2515,6 +2515,38 @@ def _apply_question_query(plan: Any, interpretation: dict, ontology: Any) -> Non
     }
 
 
+def _decorate_compiled_tool_roles(payload: dict[str, Any],
+                                  roles: list[str]) -> dict[str, Any]:
+    """Give every compiled tool displayable role labels.
+
+    The smart-ui "tools" inspector calls ``tool.roles.join(...)`` for every
+    row.  The deterministic compiler declares mutation role grants in
+    ``permissions.decisions`` but the flat tool rows historically carried only
+    name/kind/schema.  Without this projection the inspector throws when it
+    renders and the business-view/action-audit sidebar shortcuts turn into a
+    blank screen.  Keep the enrichment here so externally supplied engines
+    (which return the same compiled payload contract) get it too.
+    """
+    permissions = payload.get("permissions") or {}
+    caller_roles = [str(role) for role in
+                    (permissions.get("callerRoles") or roles or [])]
+    decision_roles = {
+        str(item.get("actionId")): [str(role) for role in item.get("roles") or []]
+        for item in permissions.get("decisions") or []
+        if isinstance(item, dict)
+    }
+    for tool in payload.get("tools") or []:
+        if not isinstance(tool, dict) or "roles" in tool:
+            continue
+        if tool.get("kind") == "mutation":
+            tool["roles"] = list(
+                decision_roles.get(str(tool.get("name") or ""))
+                or caller_roles)
+        else:
+            tool["roles"] = list(caller_roles)
+    return payload
+
+
 def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
                      question: str, roles: list[str],
                      focus: dict[str, Any] | None = None,
@@ -2696,7 +2728,7 @@ def compile_smart_ui(platform: "Platform", workspace_id: str, actor: str,
             <= {tool.name for tool in compiled.tools},
         },
     }
-    payload = compiled.to_dict()
+    payload = _decorate_compiled_tool_roles(compiled.to_dict(), roles)
     payload.update({
         "artifacts": artifacts,
         "question": question,
@@ -2881,7 +2913,7 @@ def compile_smart_ui_blueprint(
     host = getattr(platform, "smartui", None)
     if host is not None and hasattr(host, "engine_descriptor_dicts"):
         artifacts["engineDescriptors"] = host.engine_descriptor_dicts()
-    payload = compiled.to_dict()
+    payload = _decorate_compiled_tool_roles(compiled.to_dict(), roles)
     payload.update({
         "artifacts": artifacts,
         "question": question,

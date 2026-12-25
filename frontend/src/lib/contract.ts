@@ -24,6 +24,30 @@ export function contractExampleText(): string {
   return JSON.stringify(CONTRACT_EXAMPLE, null, 2);
 }
 
+/** 按当前作用对象的实际属性生成契约示例：数值字段沿用 amount 增量，文本字段只声明 unchanged。 */
+export function contractExampleFor(property?: string | null, numeric = false): string {
+  if (!property) return JSON.stringify({
+    preconditions: [], postconditions: [], effects: [],
+    idempotent: true, compensate: "",
+  }, null, 2);
+  if (numeric) return JSON.stringify({
+    preconditions: [{ property, op: "gte", value: 0 }],
+    postconditions: [{
+      property, op: "eq_prev_plus", value: { args: "amount" },
+    }],
+    effects: [property],
+    idempotent: true,
+    compensate: "",
+  }, null, 2);
+  return JSON.stringify({
+    preconditions: [],
+    postconditions: [{ property, op: "unchanged" }],
+    effects: [],
+    idempotent: true,
+    compensate: "",
+  }, null, 2);
+}
+
 export interface ParsedContract {
   value?: Record<string, unknown>;
   error?: string;

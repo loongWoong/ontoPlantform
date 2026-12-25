@@ -199,8 +199,8 @@ export function DataView() {
                       <td className="nowrap"><Tag kind={p.mode === "authoritative" ? "warn" : "plain"}>{p.mode || "未返回"}</Tag>
                         {!!p.managed_types?.length && <span className="muted small"> · {p.managed_types.length} 个托管类型</span>}
                       </td>
-                      <td className="mono nowrap">{p.last_check_at ? formatLocal(p.last_check_at) : "未返回"}</td>
-                      <td className="mono nowrap">{p.last_change_at ? formatLocal(p.last_change_at) : "未返回"}</td>
+                      <td className="mono nowrap">{p.last_check_at ? formatLocal(p.last_check_at) : "尚未检查"}</td>
+                      <td className="mono nowrap">{p.last_change_at ? formatLocal(p.last_change_at) : "尚无变更"}</td>
                       <td className="nowrap">
                         <div className="pill-row">
                           <Btn size="sm" variant="subtle" disabled={deletingProjection}
@@ -581,8 +581,14 @@ function ConnectDrawer({ onClose, onDone }: { onClose: () => void; onDone: () =>
       <Collapsible label="插入一份可直接跑的静态样例">
         <Btn size="sm" variant="subtle" onClick={() => {
           setAssets(JSON.stringify([
-            { name: "vehicles", config: { rows: [{ vid: "V001", plate: "鲁A-1001", balance: 50 }, { vid: "V002", plate: "鲁A-1002", balance: 3 }] } },
-            { name: "stations", config: { rows: [{ sid: "ST001", code: "济南西", status: "congested" }] } },
+            { name: "vehicles", config: { rows: [
+              { vid: "V001", plate: "鲁A7K216", type: "客车", owner_type: "个人", balance: 128.5 },
+              { vid: "V002", plate: "鲁B3M871", type: "货车", owner_type: "企业", balance: 36 },
+            ] } },
+            { name: "stations", config: { rows: [
+              { sid: "ST001", code: "370100", name: "济南西收费站", province: "山东省", status: "congested" },
+              { sid: "ST002", code: "370200", name: "青岛东收费站", province: "山东省", status: "free" },
+            ] } },
           ], null, 2));
         }}>插入样例</Btn>
       </Collapsible></>}

@@ -2,6 +2,9 @@
  *  错误在这里统一翻译成业务语言 + 下一步指引（design.txt §42 第一原则）。 */
 
 export type Lifecycle = "draft" | "validated" | "published" | "deprecated" | "none";
+/** Background scheduler heartbeats are real history, but not useful as default audit/event rows. */
+export const ROUTINE_AUDIT_ACTIONS: readonly string[] = ["controller.cycle"];
+export const ROUTINE_EVENT_TYPES: readonly string[] = ["controller.converged"];
 
 export interface Workspace { id: string; name: string; description: string; created_at: string; runtime_config?: Record<string, unknown>; deletable?: boolean; blockers?: string[] }
 /** 属性的 facet 全部可选：编辑器按原样回传，缺省时后端用默认值，绝不丢 required/enum。 */
@@ -2446,7 +2449,8 @@ export interface Api {
   canary(wid: string): Promise<CanaryStatus>;
   checkCanary(wid: string): Promise<CanaryCheck>;
 
-  events(wid: string, limit?: number, type?: string): Promise<DomainEvent[]>;
+  events(wid: string, limit?: number, type?: string,
+         excludeTypes?: readonly string[]): Promise<DomainEvent[]>;
   deadLetters(wid: string): Promise<DomainEvent[]>;
   dispatchEvents(wid: string): Promise<{
     dispatched: number; failed: number; skipped?: number;
@@ -2568,11 +2572,12 @@ export interface Api {
   /** 更正对象属性；identity 属性由后端拒绝，返回实际改动的属性名。 */
   updateObject(wid: string, ref: string, properties: Record<string, unknown>): Promise<UpdateObjectResult>;
   related(wid: string, ref: string, relation: string, direction: string): Promise<string[]>;
-  changes(wid: string, after: number): Promise<ChangeEvent[]>;
+  changes(wid: string, after: number, limit?: number): Promise<ChangeEvent[]>;
   history(wid: string, ref: string, limit?: number): Promise<ObjectHistory | null>;
   asOf(wid: string, ref: string, seq: number): Promise<StateSnapshot | null>;
   asOfAt(wid: string, ref: string, at: string): Promise<StateSnapshot | null>;
-  audit(wid: string, limit: number): Promise<AuditEvent[]>;
+  audit(wid: string, limit: number,
+        excludeActions?: readonly string[]): Promise<AuditEvent[]>;
 
   ask(wid: string, question: string): Promise<AskResult>;
   agent(wid: string, goal: string, maxSteps: number, llm: LlmChoice,
@@ -2796,14 +2801,19 @@ export const api: Api = {
     patch(ws(wid, `/state/objects?ref=${encodeURIComponent(ref)}`), { properties }),
   related: (wid, ref, relation, direction) =>
     call(ws(wid, `/state/related?ref=${encodeURIComponent(ref)}&relation=${encodeURIComponent(relation)}&direction=${direction}`)),
-  changes: (wid, after) => call(ws(wid, `/changes?after=${after}`)),
+  changes: (wid, after, limit = 200) => call(
+    ws(wid, `/changes?after=${after}&limit=${limit}`)),
   history: (wid, ref, limit = 50) =>
     call(ws(wid, `/state/history?ref=${encodeURIComponent(ref)}&limit=${limit}`)),
   asOf: (wid, ref, seq) =>
     call(ws(wid, `/state/as-of?ref=${encodeURIComponent(ref)}&seq=${seq}`)),
   asOfAt: (wid, ref, at) =>
     call(ws(wid, `/state/as-of?ref=${encodeURIComponent(ref)}&at=${encodeURIComponent(assertIsoTimestamp(at))}`)),
-  audit: (wid, limit) => call(ws(wid, `/audit?limit=${limit}`)),
+  audit: (wid, limit, excludeActions: readonly string[] = ROUTINE_AUDIT_ACTIONS) => {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (excludeActions.length) q.set("exclude_actions", excludeActions.join(","));
+    return call(ws(wid, `/audit?${q.toString()}`));
+  },
 
   releases: wid => call(ws(wid, "/releases")),
   cutRelease: (wid, note) => post(ws(wid, "/releases"), { note }),
@@ -2818,9 +2828,11 @@ export const api: Api = {
   canary: wid => call(ws(wid, "/canary")),
   checkCanary: wid => post(ws(wid, "/releases/canary/check"), {}),
 
-  events: (wid, limit = 200, type = "") => {
+  events: (wid, limit = 200, type = "",
+           excludeTypes: readonly string[] = ROUTINE_EVENT_TYPES) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (type) q.set("type", type);
+    if (excludeTypes.length) q.set("exclude_types", excludeTypes.join(","));
     return call(ws(wid, `/events?${q.toString()}`));
   },
   deadLetters: wid => call(ws(wid, "/events/dead-letters")),
