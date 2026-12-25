@@ -174,6 +174,18 @@ from .application.twin_replay import TwinReplayService
 from .application.metric_analytics import MetricAnalytics
 from .application.query_refine import QueryRefineService
 from .application.rule_trace import RuleTraceService
+from .application.event_transport import EventTransportService
+from .application.business_actions import BusinessActionService
+from .application.alert_closure import AlertClosureService
+from .application.page_planner import PagePlannerService
+from .application.page_compiler import PageCompilerService
+from .application.page_patching import PagePatchService
+from .application.app_delivery import AppDeliveryService
+from .application.plugin_runtime import PluginRuntimeService
+from .application.trace_ops import TraceOpsService
+from .application.model_evaluation import ModelEvaluationService
+from .application.fault_replay import FaultReplayService
+from .application.ci_orchestrator import CIOrchestratorService
 from .application.workflow_usecases import WorkflowUseCases
 from .application.verifier import (
     CapabilityVerifier,
@@ -383,6 +395,51 @@ class Platform:
     #: versioned rule explanation/trial/replay (M07.1)
     rule: "RuleTraceService | None" = None
     rule_evaluation: "RuleTraceService | None" = None
+    #: inbound event acceptance, dedupe, subscriptions and replay (M07.2)
+    event: "EventTransportService | None" = None
+    event_transport: "EventTransportService | None" = None
+    #: guarded business action preview/approval/idempotent execute (M07.3)
+    action: "BusinessActionService | None" = None
+    business_actions: "BusinessActionService | None" = None
+    #: unified alert aggregation and lifecycle closure (M07.4)
+    alert: "AlertClosureService | None" = None
+    alerts: "AlertClosureService | None" = None
+    alert_closure: "AlertClosureService | None" = None
+    #: intent -> query-bound page plan drafts (M08.1)
+    page: "PagePlannerService | None" = None
+    page_plan: "PagePlannerService | None" = None
+    pages: "PagePlannerService | None" = None
+    #: page draft compilation, engines, diagnostics and artifacts (M08.2)
+    view: "PageCompilerService | None" = None
+    page_view: "PageCompilerService | None" = None
+    view_compiler: "PageCompilerService | None" = None
+    #: stable component local patch, inverse and undo (M08.3)
+    page_patch: "PagePatchService | None" = None
+    #: app candidate bundles, publish pointers and guarded exports (M08.4)
+    app: "AppDeliveryService | None" = None
+    app_delivery: "AppDeliveryService | None" = None
+    app_publish: "AppDeliveryService | None" = None
+    app_export: "AppDeliveryService | None" = None
+    #: governed plugin allowlist/scoped execution/budget runtime (M09.3)
+    plugin: "PluginRuntimeService | None" = None
+    plugin_governance: "PluginRuntimeService | None" = None
+    plugins: "PluginRuntimeService | None" = None
+    #: task-centric trace and operations alerting (M09.4)
+    trace: "TraceOpsService | None" = None
+    trace_ops: "TraceOpsService | None" = None
+    ops: "TraceOpsService | None" = None
+    operations: "TraceOpsService | None" = None
+    #: frozen-profile model/newcomer evaluation runner (M10.2)
+    eval: "ModelEvaluationService | None" = None
+    model_eval: "ModelEvaluationService | None" = None
+    evaluation: "ModelEvaluationService | None" = None
+    #: isolated fault injection replay and recovery stats (M10.3)
+    fault: "FaultReplayService | None" = None
+    faults: "FaultReplayService | None" = None
+    fault_replay: "FaultReplayService | None" = None
+    #: CI cadence plan, gate evaluation and report bridges (M10.4-B)
+    ci: "CIOrchestratorService | None" = None
+    ci_orchestrator: "CIOrchestratorService | None" = None
 
     def start_scheduler(self, poll_seconds: float = 1.0) -> Scheduler:
         if self.scheduler is None:
@@ -832,6 +889,43 @@ def build_platform(config: PlatformConfig | None = None) -> Platform:
     # gateways; none of them introduces a new dependency or background thread.
     platform.event_schemas = SchemaRegistry(ctx)
     platform.event_bridges = EventBridgeService(ctx, platform.webhooks)
+    platform.event_transport = EventTransportService(ctx, platform)
+    platform.event = platform.event_transport
+    platform.business_actions = BusinessActionService(ctx, platform)
+    platform.action = platform.business_actions
+    platform.alert_closure = AlertClosureService(ctx, platform)
+    platform.alert = platform.alert_closure
+    platform.alerts = platform.alert_closure
+    platform.page_plan = PagePlannerService(ctx, platform)
+    platform.page = platform.page_plan
+    platform.pages = platform.page_plan
+    platform.view_compiler = PageCompilerService(ctx, platform)
+    platform.view = platform.view_compiler
+    platform.page_view = platform.view_compiler
+    platform.page_patch = PagePatchService(ctx, platform)
+    platform.page.patch = platform.page_patch.patch
+    platform.page.undo = platform.page_patch.undo
+    platform.page.compare = platform.page_patch.compare
+    platform.page.get_patch = platform.page_patch.get_patch
+    platform.app_delivery = AppDeliveryService(ctx, platform)
+    platform.app = platform.app_delivery
+    platform.app_publish = platform.app_delivery
+    platform.app_export = platform.app_delivery
+    platform.plugin_governance = PluginRuntimeService(ctx, platform)
+    platform.plugin = platform.plugin_governance
+    platform.plugins = platform.plugin_governance
+    platform.trace_ops = TraceOpsService(ctx, platform)
+    platform.trace = platform.trace_ops
+    platform.ops = platform.trace_ops
+    platform.operations = platform.trace_ops
+    platform.model_eval = ModelEvaluationService(ctx, platform)
+    platform.eval = platform.model_eval
+    platform.evaluation = platform.model_eval
+    platform.fault_replay = FaultReplayService(ctx, platform)
+    platform.fault = platform.fault_replay
+    platform.faults = platform.fault_replay
+    platform.ci_orchestrator = CIOrchestratorService(ctx, platform)
+    platform.ci = platform.ci_orchestrator
     platform.plugin_sandbox = SandboxUseCases(ctx)
     platform.eval_sets = EvalSetUseCases(ctx).bind_platform(platform)
     platform.digital_twin = DigitalTwinService(ctx)

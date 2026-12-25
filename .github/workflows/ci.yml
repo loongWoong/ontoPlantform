@@ -10,6 +10,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 18 * * *"
+  workflow_dispatch:
 
 jobs:
   test:
@@ -46,6 +49,15 @@ jobs:
         working-directory: ontoRK
         run: python -m pytest -q
 
+      - name: Commit gate suites (contract, permissions, changes)
+        shell: pwsh
+        working-directory: ontoPlantform
+        run: |
+          python -m pytest -q tests/test_capability.py tests/test_capability_validation.py `
+            tests/test_capability_catalog.py tests/test_policy_check.py tests/test_security.py `
+            tests/test_approval.py tests/test_ontology_edit.py tests/test_ontology_release.py `
+            tests/test_schema_drift.py tests/test_migration_v03.py
+
       - name: Platform suite (strict markers, timeout, coverage)
         shell: pwsh
         working-directory: ontoPlantform
@@ -59,3 +71,83 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npm run build
+
+  scheduled-matrix:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ontoPlantform
+      - uses: actions/checkout@v4
+        if: vars.ONTO_RK_REPO != ''
+        with:
+          repository: ${{ vars.ONTO_RK_REPO }}
+          path: ontoRK
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install kernel, platform, browser tooling
+        run: |
+          if [ -d ontoRK ]; then python -m pip install -e ontoRK; fi
+          python -m pip install -e "ontoPlantform[dev,interop]" playwright
+          python -m playwright install --with-deps chromium
+      - name: Frontend dependencies
+        working-directory: ontoPlantform/frontend
+        run: npm ci --no-audit --no-fund
+      - name: Model matrix (offline/small/medium/strong)
+        working-directory: ontoPlantform
+        env:
+          PYTHONPATH: .:src:../ontoRK/src
+        run: python scripts/ci_model_matrix.py --output docs/ci-model-matrix.json
+      - name: Cross-entry end-to-end smoke
+        working-directory: ontoPlantform
+        env:
+          PYTHONPATH: .:src:../ontoRK/src
+        run: python scripts/e2e_v03.py
+      - name: Browser axe accessibility matrix
+        working-directory: ontoPlantform
+        run: |
+          PYTHONPATH=src python -m onto_platform.interfaces.api --host 127.0.0.1 --port 8100 &
+          API_PID=$!
+          trap "kill $API_PID" EXIT
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8100/api/health >/dev/null && break
+            sleep 1
+          done
+          python scripts/axe_v03.py --base-url http://127.0.0.1:8100 --output docs/axe-ci.json
+
+  release-preflight:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ontoPlantform
+      - uses: actions/checkout@v4
+        if: vars.ONTO_RK_REPO != ''
+        with:
+          repository: ${{ vars.ONTO_RK_REPO }}
+          path: ontoRK
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install kernel and platform
+        run: |
+          if [ -d ontoRK ]; then python -m pip install -e ontoRK; fi
+          python -m pip install -e "ontoPlantform[dev,interop]"
+      - name: Release rollback / restart rehearsal
+        working-directory: ontoPlantform
+        env:
+          PYTHONPATH: .:src:../ontoRK/src
+        run: python scripts/rehearse_v03.py
+      - name: Model matrix and cross-entry smoke
+        working-directory: ontoPlantform
+        env:
+          PYTHONPATH: .:src:../ontoRK/src
+        run: |
+          python scripts/ci_model_matrix.py --output docs/ci-model-matrix.json
+          python scripts/e2e_v03.py

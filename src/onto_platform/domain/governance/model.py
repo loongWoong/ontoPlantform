@@ -87,6 +87,10 @@ class AccessPolicy:
         "capability.invoke": ("editor", "capability"),
         "release.deploy": ("owner", "deployment"),
         "release.rollback": ("owner", "deployment"),
+        # M08.4 delivery: publishing application versions and exporting their
+        # data are intentionally distinct permissions.
+        "application.publish": ("owner", "application"),
+        "application.export": ("editor", "application"),
         "settings.manage": ("owner", "workspace"),
         "projection.run": ("editor", "projection"),
         "agent.run": ("viewer", "agent"),

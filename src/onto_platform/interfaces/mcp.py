@@ -48,6 +48,14 @@ _ADMIN_DOMAINS = (
     "event_bridges", "async_tasks", "plugin_sandbox", "executions", "tasks", "task_runs",
     "task_templates", "models", "profile", "binding", "schema", "ontology_edit",
     "relation", "mapping", "release", "objects", "rule", "rule_evaluation",
+    "event", "event_transport", "action", "business_action",
+    "alert", "alerts", "alert_closure", "page", "page_plan",
+    "view", "page_view", "view_compiler", "page_patch",
+    "app", "app_delivery", "app_publish", "app_export",
+    "plugin", "plugin_governance", "plugins",
+    "trace", "trace_ops", "ops", "operations",
+    "eval", "model_eval", "evaluation",
+    "fault", "faults", "fault_replay", "ci", "ci_orchestrator",
 )
 _BLOCKED_ADMIN_ACTIONS = {
     # Dedicated tools add stricter gates (write intent + idempotency).

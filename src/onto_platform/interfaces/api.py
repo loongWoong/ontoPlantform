@@ -1340,6 +1340,108 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, platform.ontologies.impact(wid, user))
             if rest[:2] == ["ontology", "workflow"]:
                 return self._workflow_get(wid, rest[2:], query, user)
+            if rest == ["ci", "describe"]:
+                return self._send(200, platform.ci.describe())
+            if len(rest) == 3 and rest[:2] == ["ci", "reports"]:
+                return self._send(200, platform.ci.get_report(wid, user, rest[2]))
+            if len(rest) == 3 and rest[:2] == ["ci", "evaluations"]:
+                return self._send(200, platform.ci.get_evaluation(wid, user, rest[2]))
+            if rest == ["fault", "describe"]:
+                return self._send(200, platform.fault.describe())
+            if len(rest) == 3 and rest[:2] == ["fault", "cases"]:
+                return self._send(200, platform.fault.get_case(wid, user, rest[2]))
+            if len(rest) == 3 and rest[:2] == ["fault", "replays"]:
+                return self._send(200, platform.fault.get_replay(wid, user, rest[2]))
+            if len(rest) == 3 and rest[:2] == ["fault", "snapshots"]:
+                return self._send(200, platform.fault.get_snapshot(wid, user, rest[2]))
+            if rest == ["fault", "recovery-stats"]:
+                return self._send(200, platform.fault.recovery_stats(
+                    wid, user, query.get("case_ref")))
+            if rest == ["eval", "describe"]:
+                return self._send(200, platform.eval.describe())
+            if rest == ["eval", "profiles"]:
+                return self._send(200, platform.eval.profiles())
+            if len(rest) == 3 and rest[:2] == ["eval", "runs"]:
+                return self._send(200, platform.eval.get_run(wid, user, rest[2]))
+            if rest == ["trace", "describe"]:
+                return self._send(200, platform.trace.describe())
+            if rest == ["trace", "inspect"]:
+                return self._send(200, platform.trace.inspect(
+                    wid, user, str(query.get("task_id") or ""),
+                    query.get("cursor"), limit=self._query_int(query, "limit", 50),
+                    query=query.get("query")))
+            if rest == ["ops", "health"]:
+                return self._send(200, platform.ops.health(
+                    wid, user, self._query_int(query, "window_seconds", 300)))
+            if rest == ["plugin", "describe"]:
+                return self._send(200, platform.plugin.describe())
+            if rest == ["plugin", "plugins"]:
+                return self._send(200, platform.plugin.list(wid, user))
+            if len(rest) == 3 and rest[:2] == ["plugin", "plugins"]:
+                return self._send(200, platform.plugin.get(wid, user, rest[2]))
+            if len(rest) == 3 and rest[:2] == ["plugin", "quota"]:
+                return self._send(200, platform.plugin.get_quota(wid, user, rest[2]))
+            if rest == ["plugin", "runs"]:
+                return self._send(200, platform.plugin.list_runs(
+                    wid, user, query.get("plugin_version")))
+            if len(rest) == 3 and rest[:2] == ["plugin", "outputs"]:
+                return self._send(200, platform.plugin.get_output(wid, user, rest[2]))
+            if rest == ["app", "describe"]:
+                return self._send(200, platform.app.describe())
+            if rest == ["app", "published"]:
+                return self._send(200, platform.app.list_published(
+                    wid, user, query.get("name")))
+            if len(rest) == 3 and rest[:2] == ["app", "published"]:
+                return self._send(200, platform.app.get_published(wid, user, rest[2]))
+            if rest == ["app", "resolve"]:
+                return self._send(200, platform.app.resolve(
+                    wid, user, str(query.get("name") or "")))
+            if len(rest) == 3 and rest[:2] == ["app", "exports"]:
+                return self._send(200, platform.app.get_export(wid, user, rest[2]))
+            if rest == ["page", "patch", "describe"]:
+                return self._send(200, platform.page_patch.describe())
+            if len(rest) == 3 and rest[:2] == ["page", "patches"]:
+                return self._send(200, platform.page_patch.get_patch(wid, user, rest[2]))
+            if rest == ["view", "describe"]:
+                return self._send(200, platform.view.describe())
+            if rest == ["view", "engines"]:
+                return self._send(200, platform.view.list_engines(wid, user))
+            if len(rest) == 3 and rest[:2] == ["view", "artifacts"]:
+                return self._send(200, platform.view.get_artifact(wid, user, rest[2]))
+            if rest == ["page", "describe"]:
+                return self._send(200, platform.page_plan.describe())
+            if rest == ["page", "drafts"]:
+                return self._send(200, platform.page_plan.list_drafts(wid, user))
+            if len(rest) == 3 and rest[:2] == ["page", "drafts"]:
+                return self._send(200, platform.page_plan.get_draft(wid, user, rest[2]))
+            if rest == ["alert", "describe"]:
+                return self._send(200, platform.alert.describe())
+            if rest == ["alert"]:
+                return self._send(200, platform.alert.list_alerts(
+                    wid, user, state=query.get("state"), owner=query.get("owner"),
+                    object_ref=query.get("object_ref"),
+                    source_type=query.get("source_type")))
+            if len(rest) == 2 and rest[0] == "alert":
+                return self._send(200, platform.alert.get(wid, user, rest[1]))
+            if rest == ["action", "describe"]:
+                return self._send(200, platform.action.describe())
+            if rest == ["action"]:
+                return self._send(200, platform.action.list(wid, user))
+            if len(rest) == 3 and rest[:2] == ["action", "receipts"]:
+                return self._send(200, platform.action.get_receipt(wid, user, rest[2]))
+            if len(rest) == 3 and rest[:2] == ["action", "previews"]:
+                return self._send(200, platform.action.get_preview(wid, user, rest[2]))
+            if rest == ["event", "describe"]:
+                return self._send(200, platform.event.describe())
+            if rest == ["event", "subscriptions"]:
+                return self._send(200, platform.event.list_subscriptions(wid, user))
+            if rest == ["event", "quarantine"]:
+                return self._send(200, platform.event.list_quarantine(wid, user))
+            if rest == ["event", "deliveries"]:
+                return self._send(200, platform.event.deliveries(
+                    wid, user, query.get("receipt_ref")))
+            if len(rest) == 3 and rest[:2] == ["event", "receipts"]:
+                return self._send(200, platform.event.get_receipt(wid, user, rest[2]))
             if rest == ["rule", "describe"]:
                 return self._send(200, platform.rule.describe())
             if len(rest) == 3 and rest[:2] == ["rule", "evidence"]:
@@ -3023,6 +3125,272 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if len(rest) == 3 and rest[0] == "todos" and rest[2] == "resolve":
                 return self._send(200, platform.objectives.resolve_todo(
                     wid, user, rest[1], note=body.get("note", "")))
+            if rest == ["trace", "inspect"]:
+                return self._send(200, platform.trace.inspect(
+                    wid, user, str(body.get("task_id") or ""),
+                    body.get("cursor"), limit=int(body.get("limit") or 50),
+                    query=body.get("query")))
+            if rest == ["ops", "health"]:
+                return self._send(200, platform.ops.health(
+                    wid, user, int(body.get("window_seconds") or 300),
+                    body.get("thresholds")))
+            if rest == ["ops", "monitor"]:
+                return self._send(200, platform.ops.monitor(
+                    wid, user, int(body.get("window_seconds") or 300),
+                    body.get("thresholds"), bool(body.get("emit_alerts", True))))
+            if rest == ["ops", "probe"]:
+                return self._send(200, platform.ops.report_probe(
+                    wid, user, str(body.get("component") or ""),
+                    body.get("ok"), task_id=body.get("task_id"),
+                    execution_id=body.get("execution_id"),
+                    evidence_ref=body.get("evidence_ref"),
+                    detail=body.get("detail"),
+                    severity=str(body.get("severity") or "critical"),
+                    message=str(body.get("message") or "")))
+            if rest == ["ci", "plan"]:
+                return self._send(200, platform.ci.plan(
+                    wid, user, str(body.get("manifest_ref") or ""),
+                    str(body.get("mode") or "commit")))
+            if rest == ["ci", "evaluate"]:
+                return self._send(200, platform.ci.evaluate(
+                    wid, user, str(body.get("manifest_ref") or ""),
+                    body.get("reports") or [], str(body.get("mode") or "release"),
+                    body.get("thresholds"), baseline_ref=body.get("baseline_ref")))
+            if rest == ["ci", "reports"]:
+                return self._send(200, platform.ci.submit_report(
+                    wid, user, body.get("report") or {}))
+            if rest == ["ci", "reports", "from-eval-run"]:
+                return self._send(200, platform.ci.report_from_eval_run(
+                    wid, user, str(body.get("run_ref") or "")))
+            if rest == ["ci", "reports", "from-fault-replays"]:
+                return self._send(200, platform.ci.report_from_fault_replays(
+                    wid, user, str(body.get("manifest_ref") or ""),
+                    body.get("replay_refs") or []))
+            if rest == ["ci", "reports", "from-rollback-drill"]:
+                return self._send(200, platform.ci.report_from_rollback_drill(
+                    wid, user, str(body.get("manifest_ref") or ""),
+                    body.get("passed"), str(body.get("evidence_ref") or "")))
+            if rest == ["fault", "cases"]:
+                return self._send(200, platform.fault.prepare_case(
+                    wid, user, str(body.get("case_ref") or ""),
+                    initial_balance=body.get("initial_balance", 1000),
+                    amount=body.get("amount", 100),
+                    target_id=str(body.get("target_id") or "A1"),
+                    description=str(body.get("description") or "")))
+            if rest == ["fault", "replay"]:
+                return self._send(200, platform.fault.replay(
+                    wid, user, str(body.get("case_ref") or ""),
+                    body.get("boundary"), body.get("seed"), fault=body.get("fault")))
+            if rest == ["eval", "run"]:
+                return self._send(200, platform.eval.run(
+                    wid, user, str(body.get("manifest_ref") or ""),
+                    str(body.get("mode") or "offline"), body.get("seed"),
+                    body.get("budget"), assistance=str(body.get("assistance") or "none"),
+                    entries=body.get("entries")))
+            if rest == ["eval", "verify"]:
+                return self._send(200, platform.eval.verify_run(
+                    wid, user, str(body.get("run_ref") or "")))
+            if rest == ["plugin", "register"]:
+                return self._send(200, platform.plugin.register(
+                    wid, user, str(body.get("plugin_version") or ""),
+                    name=str(body.get("name") or ""),
+                    description=str(body.get("description") or ""),
+                    handler_key=str(body.get("handler_key") or ""),
+                    allowed_tools=body.get("allowed_tools"),
+                    allowed_data_categories=body.get("allowed_data_categories"),
+                    allowed_columns=body.get("allowed_columns"),
+                    allowed_network_targets=body.get("allowed_network_targets"),
+                    limits=body.get("limits"), quota_limit=int(body.get("quota_limit") or 1),
+                    exit_policy=str(body.get("exit_policy") or "terminate"),
+                    output_schema=body.get("output_schema"),
+                    isolation=body.get("isolation")))
+            if rest == ["plugin", "run"]:
+                return self._send(200, platform.plugin.run(
+                    wid, user, str(body.get("plugin_version") or ""),
+                    body.get("scoped_input") or {}, body.get("budget")))
+            if rest == ["app", "bundle"]:
+                return self._send(200, platform.app.bundle(
+                    wid, user, str(body.get("name") or ""),
+                    body.get("artifact_refs") or [],
+                    navigation=body.get("navigation"), roles=body.get("roles"),
+                    description=str(body.get("description") or "")))
+            if rest == ["app", "role-preview"]:
+                return self._send(200, platform.app.role_preview(
+                    wid, user, str(body.get("bundle_ref") or ""),
+                    str(body.get("role") or "")))
+            if rest == ["app", "request-publish-approval"]:
+                return self._send(200, platform.app.request_publish_approval(
+                    wid, user, str(body.get("bundle_ref") or ""),
+                    int(body.get("ttl_seconds") or 3600)))
+            if rest == ["app", "approve-publish"]:
+                return self._send(200, platform.app.approve_publish(
+                    wid, user, str(body.get("approval_ref") or ""),
+                    bool(body.get("approved", True)), str(body.get("comment") or "")))
+            if rest == ["app", "publish"]:
+                return self._send(200, platform.app.publish(
+                    wid, user, str(body.get("bundle_ref") or ""),
+                    body.get("approval_ref")))
+            if rest == ["app", "rollback"]:
+                return self._send(200, platform.app.rollback(
+                    wid, user, str(body.get("app_name") or ""),
+                    body.get("published_ref")))
+            if rest == ["app", "export"]:
+                return self._send(200, platform.app.export(
+                    wid, user, str(body.get("bundle_ref") or ""),
+                    str(body.get("role") or "viewer"),
+                    int(body.get("ttl_seconds") or 3600)))
+            if rest == ["app", "exports", "download"]:
+                return self._send(200, platform.app.download(
+                    wid, user, str(body.get("export_ref") or ""),
+                    body.get("token")))
+            if rest == ["app", "exports", "revoke"]:
+                return self._send(200, platform.app.revoke_export(
+                    wid, user, str(body.get("export_ref") or "")))
+            if rest == ["page", "patch"]:
+                return self._send(200, platform.page_patch.patch(
+                    wid, user, str(body.get("draft_ref") or ""),
+                    str(body.get("component_id") or ""), body.get("changes") or {}))
+            if rest == ["page", "undo"]:
+                return self._send(200, platform.page_patch.undo(
+                    wid, user, str(body.get("draft_ref") or ""),
+                    body.get("inverse_patch") or {},
+                    engine_version=body.get("engine_version")))
+            if rest == ["page", "compare"]:
+                return self._send(200, platform.page_patch.compare(
+                    wid, user, str(body.get("left_ref") or ""),
+                    str(body.get("right_ref") or "")))
+            if rest == ["view", "compile"]:
+                return self._send(200, platform.view.compile(
+                    wid, user, str(body.get("draft_ref") or ""),
+                    body.get("engine_version")))
+            if rest == ["view", "retry"]:
+                return self._send(200, platform.view.retry(
+                    wid, user, str(body.get("draft_ref") or ""),
+                    body.get("engine_version")))
+            if rest == ["view", "preview"]:
+                return self._send(200, platform.view.preview(
+                    wid, user, str(body.get("artifact_ref") or "")))
+            if rest == ["view", "edit-draft"]:
+                return self._send(200, platform.view.edit_draft(
+                    wid, user, str(body.get("draft_ref") or ""),
+                    body.get("patch") or {}))
+            if rest == ["view", "engines"]:
+                return self._send(200, platform.view.install_engine(
+                    wid, user, body.get("version"), source=str(body.get("source") or "bundled"),
+                    dependencies=body.get("dependencies"),
+                    available_dependencies=body.get("available_dependencies"),
+                    component_whitelist=body.get("component_whitelist"),
+                    config_locations=body.get("config_locations")))
+            if rest == ["view", "engines", "uninstall"]:
+                return self._send(200, platform.view.uninstall_engine(
+                    wid, user, body.get("version")))
+            if rest == ["view", "engines", "restore"]:
+                return self._send(200, platform.view.restore_engine(
+                    wid, user, body.get("version")))
+            if rest == ["page", "plan"]:
+                return self._send(200, platform.page_plan.plan(
+                    wid, user, body.get("intent"), body.get("context_ref"),
+                    body.get("query_refs") or []))
+            if rest == ["alert", "report"]:
+                return self._send(200, platform.alert.report(
+                    wid, user, str(body.get("source_type") or ""),
+                    str(body.get("source_ref") or ""), body.get("object_ref"),
+                    str(body.get("severity") or "warning"),
+                    rule_ref=body.get("rule_ref"), evidence_ref=body.get("evidence_ref"),
+                    occurred_at=body.get("occurred_at"),
+                    window_seconds=int(body.get("window_seconds") or 3600),
+                    owner=body.get("owner"), title=str(body.get("title") or ""),
+                    message=str(body.get("message") or ""),
+                    sla_seconds=int(body.get("sla_seconds") or 3600),
+                    escalation_owner=body.get("escalation_owner"),
+                    max_escalations=int(body.get("max_escalations", 3)),
+                    category=body.get("category")))
+            if rest == ["alert", "transition"]:
+                return self._send(200, platform.alert.transition(
+                    wid, user, str(body.get("alert_ref") or ""),
+                    int(body.get("expected_version")), body.get("event"),
+                    body.get("evidence_ref")))
+            if rest == ["alert", "escalate-overdue"]:
+                return self._send(200, platform.alert.escalate_overdue(
+                    wid, user, body.get("now")))
+            if rest == ["action", "register"]:
+                return self._send(200, platform.action.register(
+                    wid, user, str(body.get("name") or ""),
+                    str(body.get("target_type") or ""),
+                    handler_key=str(body.get("handler_key") or ""),
+                    capability_id=body.get("capability_id"),
+                    function=body.get("function"),
+                    requires_approval=bool(body.get("requires_approval", True)),
+                    queryable=bool(body.get("queryable", False)),
+                    idempotent=bool(body.get("idempotent", True)),
+                    compensation=body.get("compensation"),
+                    affected_fields=body.get("affected_fields"),
+                    rule_ids=body.get("rule_ids"),
+                    params_schema=body.get("params_schema"),
+                    description=str(body.get("description") or "")))
+            if rest == ["action", "preview"]:
+                return self._send(200, platform.action.preview(
+                    wid, user, str(body.get("action_ref") or ""),
+                    str(body.get("target_ref") or ""), body.get("params") or {},
+                    idempotency_key=body.get("idempotency_key")))
+            if rest == ["action", "request-approval"]:
+                return self._send(200, platform.action.request_approval(
+                    wid, user, str(body.get("preview_ref") or ""),
+                    int(body.get("ttl_seconds") or 3600)))
+            if rest == ["action", "approve"]:
+                return self._send(200, platform.action.approve(
+                    wid, user, str(body.get("approval_ref") or ""),
+                    bool(body.get("approved", True)), str(body.get("comment") or "")))
+            if rest == ["action", "execute"]:
+                return self._send(200, platform.action.execute(
+                    wid, user, str(body.get("action_ref") or ""),
+                    str(body.get("target_ref") or ""),
+                    str(body.get("preview_ref") or ""), body.get("approval_ref"),
+                    idempotency_key=body.get("idempotency_key")))
+            if rest == ["action", "reconcile"]:
+                return self._send(200, platform.action.reconcile(
+                    wid, user, str(body.get("receipt_ref") or "")))
+            if rest == ["action", "recommend"]:
+                return self._send(200, platform.action.recommend(
+                    wid, user, str(body.get("evidence_ref") or "")))
+            if rest == ["event", "sources"]:
+                return self._send(200, platform.event.register_source(
+                    wid, user, str(body.get("name") or ""),
+                    str(body.get("event_type") or ""),
+                    schema_version=int(body.get("schema_version") or 1),
+                    source_ref=body.get("source_ref")))
+            if rest == ["event", "accept"]:
+                accept_body = body.get("body")
+                if not isinstance(accept_body, dict):
+                    accept_body = {key: value for key, value in body.items()
+                                   if key not in ("source_ref", "event_id",
+                                                  "schema_version", "auto_dispatch")}
+                return self._send(200, platform.event.accept(
+                    wid, user, str(body.get("source_ref") or ""),
+                    str(body.get("event_id") or ""), body.get("schema_version"),
+                    accept_body, auto_dispatch=bool(body.get("auto_dispatch", True))))
+            if rest == ["event", "dispatch"]:
+                return self._send(200, platform.event.dispatch(
+                    wid, user, receipt_ref=body.get("receipt_ref")))
+            if rest == ["event", "replay"]:
+                return self._send(200, platform.event.replay(
+                    wid, user, str(body.get("receipt_ref") or ""),
+                    subscription_ref=body.get("subscription_ref")))
+            if rest == ["event", "subscriptions"]:
+                return self._send(200, platform.event.subscribe(
+                    wid, user, str(body.get("name") or ""),
+                    body.get("event_types") or [], str(body.get("url") or ""),
+                    str(body.get("secret") or ""),
+                    kind=str(body.get("kind") or "webhook"),
+                    field_map=body.get("field_map"),
+                    include_envelope=bool(body.get("include_envelope", True)),
+                    max_attempts=int(body.get("max_attempts") or 3),
+                    backoff_seconds=int(body.get("backoff_seconds") or 0),
+                    active=bool(body.get("active", True))))
+            if len(rest) == 4 and rest[:2] == ["event", "subscriptions"] \
+                    and rest[3] == "revoke":
+                return self._send(200, platform.event.revoke_subscription(
+                    wid, user, rest[2]))
             if rest == ["rule", "evaluate"]:
                 return self._send(200, platform.rule.evaluate(
                     wid, user, body.get("rule_version"),

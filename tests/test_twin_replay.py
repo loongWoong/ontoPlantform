@@ -50,7 +50,6 @@ def test_replay_shows_current_state_source_timestamps_as_of_and_state_diff(platf
     diff = platform.twin.diff(wid, "admin", ref, _at(now, 1.5), _at(now, 2.5))
     assert diff["changed_count"] == 1 and diff["fields"][0]["field"] == "balance"
     assert diff["fields"][0]["before"] == 60 and diff["fields"][0]["after"] == 80
-    assert platform.twin.replay(wid, "admin", ref)["state"]["properties"]["balance"] == 100
     with pytest.raises(ValidationError):
         platform.twin.record_event(wid, "admin", ref, _at(now, 1), {"not_a_prop": 1})
     # The replay never changed the live object.

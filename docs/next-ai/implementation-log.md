@@ -575,3 +575,203 @@
 - object-query 的基础 refine 也做了手动冒烟（predicate 变更 diff 正确）。
 
 下一步：B4 规则、事件与业务处置（M07.1–M07.4）。
+
+## 2026-12-25 · Round 28 · M07.1 规则包
+
+状态：M07.1-A/B/C 完成。
+
+实现：
+
+- 新增 `application/rule_trace.py`：`RuleTraceService`，挂接 `platform.rule`/`platform.rule_evaluation`，并挂 `platform.rules.evaluate_version`/`replay_version`/`get_evaluation_evidence`；HTTP `/rule/describe`、POST `/rule/evaluate|replay`、GET `/rule/evidence/{ref}`；MCP rule/rule_evaluation 域。
+- `rule.evaluate(rule_version, object_refs[], window)`：rule_version 支持 id/id@vN/{id,version}，版本不符 NotFound；约束规则用三值 trace（true/false/unknown），缺字段或 null 且非 is_null/not_null => unknown；前提 when 亦进行三值判断；返回 hits/unknowns/evidence_ref，并保存 `rule_evaluation_evidence`（rule snapshot、ontology version、window、refs、hits、unknowns、input_digest、trial=true、side_effects=false）。
+- hits 含 rule_id/rule_name/rule_version/object_ref/type/id/severity/priority/field/actual/operator/expected/condition/when/trace/judgment/explanation；unknowns 含 reason/missing_fields/trace，不视为正常；passed/complete 分别反映错误命中与 unknown。
+- 阈值验收：gt100 时 V001=100 等值不命中，V002=20 下方不命中，V003=150 上方命中，V004 缺 balance 进 unknowns。
+- `rule.replay`：正反样本 expected_hit，false_positives/false_negatives/mismatches，baseline_rule 快照比较 added_hits/disappeared_hits（lt100→gt100：新增 V003，消失 V002），unknown 样本 all_samples_pass=false；用 rule graph 的 conflicts_with 同时命中检测 conflicts，冲突时 auto_disposition_allowed=false。
+- 试运行只存 evidence/audit，不写事件、不改规则或对象。
+
+验证：
+
+- 新增 `tests/test_rule_trace.py` 3 项；全量后端 **1629 passed, 3 skipped**。
+
+下一步：M07.2 事件契约与传输（event.accept、去重、未知版本隔离、订阅授权投递、撤权停发、人工重放保留事件 ID）。
+
+## 2026-12-25 · Round 29 · M07.2 事件契约与传输
+
+状态：M07.2-A/B/C 完成。
+
+实现：
+
+- 新增 `application/event_transport.py`：`EventTransportService`，挂接 `platform.event`/`platform.event_transport`；HTTP `/event/describe`、POST `/event/sources|accept|dispatch|replay|subscriptions`、`/event/subscriptions/{ref}/revoke`、GET `/event/receipts/{ref}|deliveries|quarantine|subscriptions`；MCP event/event_transport 域。
+- `accept(source_ref, event_id, schema_version, body)`：解析 event type+schema version、EventContract 载荷必填/类型/未知字段校验、登记 source_ref/event_id/event_type/version/object_key/occurred_at(UTC)/dedupe_key/event_digest；receipt_ref 由 workspace+source_ref+event_id 决定。
+- 幂等：同三元组同 digest 返回同一 receipt、duplicate=true、不新增 inbound_event/delivery；同三元组异载荷进入 `event_quarantine` reason=dedupe_conflict 且不产生业务效果；未知 schema_version 进入 unknown_schema_version 隔离，不投递。
+- 订阅：`subscribe`（security.manage）kind webhook/bridge、event_types、url、secret、field_map、include_envelope、max_attempts、backoff_seconds；accept 只为 active 匹配订阅创建 `event_transport_delivery`；`revoke_subscription` 撤权；撤权/授权失效的 pending delivery dispatch 时标 revoked 不发送，新事件无 active 匹配不投递。
+- 投递：dispatch 经 platform.webhooks._deliver 签名 POST（X-Onto-Event / X-Onto-Event-Id / X-Onto-Signature），每条 subscription 独立 delivery/attempts/status；有界重试，超过 max_attempts 进 dead；失败隔离不影响其他订阅成功投递；默认 backoff 0 可配置。
+- 人工 replay：指定 receipt/subscription 重置 pending、attempts=0、manual_replay_count+1，保留原 event_id（header 和 envelope id）；重新 dispatch 成功。
+- 验收：重复投递 transport 调用仍 1 次；异载荷载荷冲突 quarantine；未知版本 quarantine 无投递；双订阅一成功一失败，失败重试到 dead 后人工 replay 成功且 event_id 原值；撤权 pending 不发送；HTTP accept/duplicate 验证。
+- 验证：新增 `tests/test_event_transport.py` 5 项；全量 **1634 passed, 3 skipped**。
+
+下一步：M07.3 业务动作（action.execute、preview、审批、幂等、下游响应丢失对账、禁止无查证自动重试）。
+
+## 2026-12-25 · Round 30 · M07.3 业务动作
+
+状态：M07.3-A/B/C 完成。
+
+实现：
+
+- 新增 `application/business_actions.py`：`BusinessActionService`，挂接 `platform.action`/`platform.business_actions`；HTTP `/action/describe`、GET `/action`、POST `/action/register|preview|request-approval|approve|execute|reconcile|recommend`、GET `/action/receipts/{ref}|previews/{ref}`；MCP action/business_action 域。
+- `register`：target_type、handler_key 或 capability/function、requires_approval、queryable、idempotent、affected_fields、rule_ids、params_schema、compensation；`recommend` 从 `rule_evaluation_evidence` hits 匹配动作对象类型/rule_ids 输出处置建议。
+- `preview`：目标 before、参数校验、affected fields/impact、补偿范围 supported/max_amount、requires_approval、稳定 idempotency_key、preview_digest；不可见/不存在目标拒绝。
+- `request_approval`/`approve`：另一位 editor 审批，绑定 preview_ref/digest/action/target，过期校验；批准消耗。
+- `execute`：先验证审批与预览目标摘要（预览后对象变化 ConcurrencyConflictError）；先写 `action_intent` 和 `action_execution` running 再调用下游；写后经 gateway 读取实际对象，verification 含 before/after/changed_fields/readback_ok。重复成功提交返回同 receipt 不重复调用下游；idempotency key 绑定 action/target/params。
+- 下游未知：response lost/异常 -> unknown/manual_required；queryable 时调用 handler.query 对账，applied=true -> succeeded 不再调用 apply；applied=false -> failed（不自动重试）；无 query/无法查证 -> manual_required + needs_reconciliation，重复提交仍不自动重试。实现验收：扣款成功响应丢失，重复提交不重复扣款；无法查证保持 manual_required；预览后目标变化冲突且不调用下游。
+- capability-backed action 默认调用 `platform.capabilities.invoke` 并传 idempotency_key。
+- 验证：新增 `tests/test_business_actions.py` 5 项；全量 **1639 passed, 3 skipped**。
+
+下一步：M07.4 告警闭环（alert.transition、聚合/认领/转派/超时升级/复验/重开）。
+
+## 2026-12-25 · Round 31 · M07.4 告警闭环
+
+状态：M07.4-A/B/C 完成；M07 全部 4 项功能完成。
+
+实现：
+
+- 新增 `application/alert_closure.py`：`AlertClosureService`，挂接 `platform.alert`/`platform.alerts`/`platform.alert_closure`；HTTP `/alert/describe`、GET `/alert`（state/owner/object_ref/source_type 筛选）、GET `/alert/{ref}`、POST `/alert/report`、`/alert/transition`、`/alert/escalate-overdue`；MCP alert/alerts/alert_closure 域。
+- `report` 统一 source_type/source_ref/object_ref/rule_ref/severity/owner/evidence/title/message/occurred_at/window_seconds/sla_seconds/escalation_owner；按 workspace+object+rule/source+UTC 时间窗 bucket 生成 aggregation_key；同窗重复命中累计 hit_count/occurrence_count、evidence_refs、更高 severity、version++、history hit；不同对象/规则/窗口生成新 alert；support ai/system 无 object 告警。
+- 状态机：open→acknowledged→in_progress→pending_verification→closed；claim=actor owner、assign/transfer 改 owner+assignment_history、start/submit、verify passed=false 回 in_progress 且 verification_failures++、(closed_at 不写)，verify true 才 closed；expected_version CAS 不匹配 ConcurrencyConflictError，非法状态/事件 ValidationError；reopen 手动重开。
+- 复发：closed 同聚合键再次 report 创建新 open alert，previous_alert_ref/recurrence_of/root_alert_ref/recurrence=true；原 closed 记录保留并写 recurred_alert_ref；后续命中累计到新 alert。
+- 超时升级：escalate_overdue 按 sla_due_at/next_escalation_at 升级 severity/escalation_level、可选 escalation_owner、更新 next_escalation_at，history 记录。
+- 验证：新增 `tests/test_alert_closure.py` 5 项（同窗累计/对象规则窗口拆分、状态机/转派/复验失败/关闭、复发链接、超时升级、HTTP report/transition/list/get）；全量 **1644 passed, 3 skipped**。
+
+下一步：进入 M08 智能视图与应用交付（AI 生成页面、编译预览、局部修改、应用发布）。
+
+## 2026-12-25 · Round 32 · M08.1 意图与页面草稿
+
+状态：M08.1-A/B/C 完成。
+
+实现：
+
+- 新增 `application/page_planner.py`：`PagePlannerService`，挂接 `platform.page`/`platform.page_plan`/`platform.pages`；HTTP `/page/describe`、POST `/page/plan`、GET `/page/drafts`、`/page/drafts/{ref}`；MCP page/page_plan 域。
+- `page.plan(intent, context_ref, query_refs[])` 接受字符串/对象 intent（audience/question/object_type/dimensions/metrics/time/visualization），可选上下文时间窗；读取每个 saved_query 的 kind/metric_version/dimensions/sort/window/filter stages/unit/evidence_ref/result_ref。
+- 组件绑定 query_ref、value_field/value、dimension_field(s)、unit、evidence_entry（query_ref/evidence_ref/result_ref，per_value_reference=true），数据只从 query_ref 获取；不复制 intent 中模型 values/业务字面值（测试假值 999999 忽略）。
+- 按 query/intent 选择 trend/ranking/table/bar/summary：趋势带 time_bucket x_field，排行带 value desc，明细 table，object query 默认 table；空态 text=无匹配、zero_fill=false，错误态 show_reason=true 不显示零。
+- 未解析：缺统计口径 -> missing_statistical_definition + 询问问题/metrict candidates；无效/缺失 query_ref -> missing_query_binding；无效 context -> missing_context；有 unresolved 时 status=needs_clarification、compilable=false，组件为绑定就绪部分；`page_plan_draft` 保存并含 digest。
+- 验证：新增 `tests/test_page_planner.py` 4 项；修复 M06.2 twin_replay 测试中墙钟敏感的旧断言（事件 effective_at 未来+1s 与当前 replay 的非确定性），全量 **1648 passed, 3 skipped**。
+
+下一步：M08.2 编译与预览（view.compile、引擎版本/诊断、白名单/绑定/布局、失败保留上次产物）。
+
+## 2026-12-25 · Round 33 · M08.2 编译与预览
+
+状态：M08.2-A/B/C 完成。
+
+实现：
+
+- 新增 `application/page_compiler.py`：`PageCompilerService`，挂接 `platform.view`/`platform.page_view`/`platform.view_compiler`；HTTP `/view/describe`、GET/POST `/view/engines`、POST `/view/engines/uninstall|restore`、POST `/view/compile|retry|preview|edit-draft`、GET `/view/artifacts/{ref}`；MCP view/page_view/view_compiler 域。
+- 引擎：view_engine record（version/source/dependencies/available_dependencies/component_whitelist/config_locations/tool_panel/installed/engine_digest）；默认 bundled 0.1.0；uninstall 后 compile 返回 engine_uninstalled + config_locations + tool_panel_available=true；restore 后可 retry；缺失/来源空/依赖缺失对应诊断。
+- 草稿诊断：unresolved binding 阻止编译；组件白名单、component_id 唯一、query/evidence bindings、value_field、unit、empty/error 状态、trend x_field、12 列网格边界与重叠、query_refs 可读性。
+- 成功产物 `view_artifact` 绑定 draft_digest + engine_version/engine_digest + components/query_refs + preview.interactive；失败保存 attempt，返回 previous artifact（new_artifact_ref=null），旧 artifact 不清理；retry 重试；edit_draft 创建新草稿手动修复后编译。
+- 验证：`tests/test_page_compiler.py` 5 项（成功产物/digest/preview、移除恢复引擎、依赖/来源诊断、未解析/非法组件/布局与手动修复、HTTP）；全量 **1653 passed, 3 skipped**。
+
+下一步：M08.3 局部修改与撤销（page.patch、稳定组件 ID、受影响查询/共享筛选器、逆 patch 与冲突）。
+
+## 2026-12-25 · Round 34 · M08.3 局部修改与撤销
+
+状态：M08.3-A/B/C 完成。
+
+实现：
+
+- 新增 `application/page_patching.py`：`PagePatchService`，挂接 `platform.page_patch`，并把 `patch/undo/compare/get_patch` 挂到 `platform.page`；HTTP `/page/patch/describe`、POST `/page/patch|undo|compare`、GET `/page/patches/{ref}`；MCP page_patch 域。
+- `page.patch(draft_ref, component_id, changes)` 递归合并 changes（支持 `__delete__`），稳定组件 ID 禁止改名，返回 new_ref、affected_ids、inverse_patch、patch_ref；新草稿写 parent_draft_ref/before_ref/after_ref、draft_version++、重算 digest，原草稿不变。
+- affected_ids：改动组件 + `query:<ref>` + 命中的共享 `filter:<id>`；纯 options/threshold 只影响该组件；binding/query/filter 改动时纳入共享同 query 的组件；`affected_shared_filters` 返回过滤器详情。
+- inverse_patch 绑定 `from_ref` 与 `expected_draft_digest`；`page.undo` 仅在匹配后继时应用逆操作并调用 view.compile 重新校验，冲突抛 ConcurrencyConflictError；`page.compare` 返回两侧组件快照与路径 diff。
+- 验收：仅改排行 threshold 20000 时趋势组件绑定/布局和排行布局不变、affected 不含趋势，undo 后组件与 digest 回到原快照且 compile 成功；共享 query/筛选器影响范围、冲突逆操作拒绝和双版本 compare、HTTP patch/get/compare/undo 均验证。
+- 验证：`tests/test_page_patching.py` 4 passed；全量 **1657 passed, 3 skipped**。
+
+下一步：M08.4 应用发布与导出（app.publish、审批、previous_ref、下载授权复核）。
+
+## 2026-12-25 · Round 35 · M08.4 应用发布与导出
+
+状态：M08.4-A/B/C 完成；M08 全部 4 项功能完成。
+
+实现：
+
+- 新增 `application/app_delivery.py`：`AppDeliveryService`，挂接 `platform.app`/`platform.app_delivery`/`platform.app_publish`/`platform.app_export`；HTTP `/app/describe`、GET `/app/published|published/{ref}|resolve|exports/{ref}`、POST `/app/bundle|role-preview|request-publish-approval|approve-publish|publish|rollback|export|exports/download|exports/revoke`；MCP app/app_delivery/app_publish/app_export 域。
+- `app.bundle`：artifact_refs → artifact_digest/draft_digest/engine_digest/query_refs，加载 saved_query 生成 query_dependencies/query_digest/columns，打包 navigation/roles/description 为 candidate，bundle_digest 稳定绑定。
+- `app.role_preview`：按 role hidden_columns/allowed_columns 过滤列和预览行，输出可见/隐藏列、artifacts/navigation。
+- 发布：独立 `app_publish_approval`，绑定 bundle_ref+bundle_digest，另一 editor 批准，owner 通过新增 `application.publish` 发布；创建 frozen `app_published_version`，按 app name 维护 pointer（published_ref/previous_ref/history），旧版本保留 superseded 可访问；无 approval/失败不改指针；`app.rollback` 切换回 previous/target。
+- 导出：新增 `application.export` editor 权限；`app.export(role,ttl_seconds)` 生成带 share_token/share_link/expires_at 的 `app_export`，按 role 过滤 rows/columns；`app.download` 重新检查当前 membership(ticket valid token/expiry/revoked)，按当前 workspace role 再次应用列掩码且不扩大生成时范围；移除成员/降级/过期/撤销均拒绝或进一步遮罩。
+- 验收：viewer preview/export/download 无 secret_margin/owner_phone；导出后移除成员无法下载；过期和手工 revoke 拒绝；editor 降级 viewer 后下载被重新遮罩；v1 发布后 v2 发布仍可 get v1，失败发布不改 v1 指针，rollback 恢复 v1；HTTP bundle/preview/approval/publish/resolve/export/download/published 验证。
+- 验证：`tests/test_app_delivery.py` 4 passed；全量 **1661 passed, 3 skipped**。
+
+下一步：进入 M09 身份治理与运行保障。
+
+## 2026-12-25 · Round 36 · M09.3 插件与外发
+
+状态：M09.3-A/B/C 完成。
+
+实现：
+
+- 新增 `application/plugin_runtime.py`：`PluginRuntimeService`，挂接 `platform.plugin`/`platform.plugin_governance`/`platform.plugins`；HTTP `/plugin/describe`、GET `/plugin/plugins|quota/{v}|runs|outputs/{ref}`、POST `/plugin/register|run`；MCP plugin/plugin_governance/plugins 域。
+- `plugin.register` 声明 plugin_version/handler_key、allowed_tools/data_categories/columns/network_targets、limits/quota_limit/exit_policy/output_schema/isolation。
+- `plugin.run`：quota reserve，预检 columns/tools/network_targets/data_categories 白名单，未授权 raise AccessDeniedError 并写 denied run；rows 仅保留 allowed_columns，超 max_rows 截断并记录 cropped/rows_truncated；PluginContext.request_tool/request_network/request_columns/consume/check_deadline；ThreadPoolExecutor 超时返回 timeout，预算耗尽返回 budget_exceeded，finally 释放 quota；成功输出做 output_schema 类型/JSON/max_output_bytes/outbound targets/data_categories 检查，失败 output_rejected；isolation.enforced=false 拒绝运行。
+- 安全验证：handler payload 无未授权列；输入含 sk-super-secret/隐藏列值/手机号时 audit 只含 digest/counts/refs；未授权列/工具/网络/数据类别和 handler 运行时越权拦截；timeout 后 quota in_use=0 available=1 且第二次运行成功；budget_exhausted/output_type_error/outbound_denied/no-isolation 均验证。HTTP register/run/output/quota/runs 验证。
+- 验证：`tests/test_plugin_runtime.py` 5 passed；全量 **1666 passed, 3 skipped**。
+
+下一步：M09.4 审计与运维（trace.inspect、按任务串联操作者/模型/调用/批准/变更/重试/复验、监控延迟/队列/模型异常/引擎健康并路由告警）。
+
+## 2026-12-25 · Round 37 · M09.4 审计与运维
+
+状态：M09.4-A/B/C 完成；M09 全部 4 项功能完成。
+
+实现：
+
+- 新增 `application/trace_ops.py`：`TraceOpsService`，挂接 `platform.trace`/`platform.trace_ops`/`platform.ops`/`platform.operations`；HTTP GET `/trace/describe`、`/trace/inspect`、`/ops/health`、POST `/trace/inspect|ops/health|ops/monitor|ops/probe`；MCP trace/trace_ops/ops/operations 域。
+- `trace.inspect`：task_run history/step spans（operator/model/approval/change/call/retry/recheck）、关联 audit spans、ops_probe spans；limit/cursor 分页、next_cursor、query 脱敏检索；不复制 payload/result，错误文本经 sk-/Bearer/token=/password=/api_key=/userinfo/长数字脱敏，安全详情 allowlist；按 viewer 权限裁剪当前查看者。
+- `ops.health/monitor`：query latency p95 阈值、queue backlog、model anomaly、engine health 四组件；monitor 逐个 report_probe 路由到 alert.report。
+- `ops.report_probe`：failure 创建 system alert 并写 linked_task_id/linked_execution_id/component/probe_ref；failed probe 将 pending_verification 回退 in_progress；passing probe 才按 alert 状态机 claim→start→submit→verify passed→closed，写 recovered_by_probe_ref；trace.inspect 可查 alert_refs/probe/recheck。
+- 验收：真实 task_workflow fail 注入连接失败→alert 关联 task/execution→trace 有 alert_refs/probe span→health 不关闭→成功探针关闭→trace 有 recheck；ops monitor model_anomaly 创建与恢复关闭；HTTP trace/probe/health 验证。
+- 验证：`tests/test_trace_ops.py` 4 passed；全量 **1670 passed, 3 skipped**。
+
+下一步：M10 评测、回归与发布门禁。
+
+## 2026-12-25 · Round 38 · M10.2 模型与新人评测
+
+状态：M10.2-A/B/C 完成。
+
+实现：
+
+- 新增 `application/model_evaluation.py`：`ModelEvaluationService`，挂接 `platform.eval`/`platform.model_eval`/`platform.evaluation`；HTTP GET `/eval/describe|profiles|runs/{ref}`、POST `/eval/run|verify`；MCP eval/model_eval/evaluation 域。
+- 冻结四 profile：offline/small/medium/strong（model_family/model_calls_allowed/success_probability/max_tokens/max_cost/max_tool_calls/max_seconds/max_retries/rescue_probability + profile_digest）；budget 可设重复次数/重试数/预算并 clamp 到 profile 上限。
+- 模板 query/rule_hit/action × 入口 assistant/workflow 重复运行；attempt 记录 first_try_success、retry_count、extra_rescue、elapsed_ms、tool_calls、tokens、cost、model_called/model_calls、planned_approval、human_assisted、failure_step/blocker、raw_result/raw_digest；usage 汇总首次成功/重试/救援/审批/人工/耗时/工具/Token/by_template/by_mode。
+- 验收：offline model_calls=0；human assistance 不计自主成功；action 模板 planned_approval 单列；seed/模板/入口重跑产生 retry/rescue，raw_digest 可由 verify_run 重新模拟一致；matrix 四 profile 覆盖；HTTP run/get/verify 验证。
+- 验证：`tests/test_model_evaluation.py` 4 passed；全量 **1674 passed, 3 skipped**。
+
+下一步：M10.3 异常与恢复（fault.replay 断网/重启/撤权/版本变化/重复提交注入，账本/收据/复验检查）。
+
+## 2026-12-25 · Round 39 · M10.3 异常与恢复
+
+状态：M10.3-A/B/C 完成。
+
+实现：
+
+- 新增 `application/fault_replay.py`：`FaultReplayService`，挂接 `platform.fault`/`platform.faults`/`platform.fault_replay`；HTTP GET `/fault/describe|cases/{ref}|replays/{ref}|snapshots/{ref}|recovery-stats`、POST `/fault/cases|replay`；MCP fault/faults/fault_replay 域。
+- `prepare_case` 冻结初始余额/金额/target_id；replay 每次创建临时隔离 workspace（FaultAccount 对象、初始状态），运行模拟 downstream，采集 before/after snapshots、ExecutionLedger 记录、模拟外部 receipts，清理/销毁临时 workspace，并在原 workspace 留存 fault_snapshot/fault_ledger 引用。
+- 支持 boundary precheck/approval/write/receipt/verify，fault disconnect/restart/revoke/version_change/duplicate_submit/expired_approval/verification_failure/response_lost/none（boundary:fault 语法/别名/默认 fault）。
+- 验收：写后断网 apply 1 次→ledger unknown in_flight=false→重复 claim UNKNOWN→resolve applied 不再扣款；duplicate_submit 第二次 REPLAY 不重复；restart dead owner + recover_stale + 对账；过期批准/撤权/版本变化均无副作用；verify 失败 ledger=failed/verification.ok=false/reported_success=false/success_text_present=false/message 无成功字样；minimal repro 存 seed/boundary/fault/snapshot refs，checks 校验 expected vs actual side effect；recovery_stats denominator=全部 replay 且 timed_out 计入。
+- 验证：`tests/test_fault_replay.py` 6 passed；全量 **1680 passed, 3 skipped**。
+
+下一步：M10.4-B 持续集成调度/覆盖差异与回退演练接线，最后补齐发布门禁。
+
+## 2026-12-25 · Round 40 · M10.4-B 持续集成
+
+状态：M10.4-B 完成；**全部 120 / 120 项工单完成**。
+
+实现：
+
+- 新增 `application/ci_orchestrator.py`：`CIOrchestratorService`，挂接 `platform.ci`/`platform.ci_orchestrator`；HTTP GET `/ci/describe|reports/{ref}|evaluations/{ref}`、POST `/ci/plan|evaluate|reports|reports/from-eval-run|reports/from-fault-replays|reports/from-rollback-drill`；MCP ci/ci_orchestrator 域。
+- 三模式 CI plan：commit（contract/permissions/changes，workflow commit-gates，push/PR）、scheduled（cross_entry/browser/model_matrix，daily cron+workflow_dispatch，scheduled-matrix）、release（全部 suite 含 recovery/rollback，release-preflight）。
+- 阈值：commit 契约/权限/越权/伪成功；scheduled 模型 offline≥.80、small≥.90、strong≥.97、medium baseline；release DEFAULT_THRESHOLDS+MODEL_THRESHOLDS。`ci.evaluate` 调 gate.check，输出 decision/allow/failures/unverified/checks/coverage_diff；缺报告 suite/缺阈值数据/unverified 不标绿；release 明确核对 rollback suite `rollback_drill=passed`。
+- 覆盖差异：required/covered/missing/added/removed/compared_to；baseline 为上一次同 manifest/mode evaluation 或显式 baseline_ref。报告桥：eval.run→model_matrix（四 profile success numerator/denominator、attempts/retries/tokens）；fault.replay→recovery（recovery_success_rate 分母含 timeout、false_success、high_risk）；回退演练→rollback。
+- CI：`.github/workflows/ci.yml` 增加 push/PR commit-gates、每日 cron+workflow_dispatch scheduled-matrix（model matrix/e2e/axe）、release-preflight（rehearse_v03.py 回退/重启/金丝雀演练）；新增 `scripts/ci_model_matrix.py`；YAML 解析通过，脚本实跑 3 fixture 成功（offline model_calls=0）。
+- 验证：`tests/test_ci_orchestrator.py` 5 passed；`tests/test_release_gate.py` 6 passed；全量 **1685 passed, 3 skipped**。
+
+版本计划：M01–M10 共 120 / 120 项完成。
