@@ -256,7 +256,8 @@ class CIOrchestratorService:
             metrics["model_human_first_completion_minutes"] = round(max_elapsed / 60000.0, 4)
         report = {"suite": "model_matrix", "manifest_ref": run["manifest_ref"],
                   "manifest_digest": run.get("manifest_digest"),
-                  "revision": run.get("revision"), "status": "passed",
+                  "revision": run.get("revision"), "status": "unverified",
+                  "source": "simulation", "release_eligible": False,
                   "generated_at": self._ctx.clock(), "metrics": metrics,
                   "coverage": {"required": coverage_required,
                                "covered": coverage_covered},

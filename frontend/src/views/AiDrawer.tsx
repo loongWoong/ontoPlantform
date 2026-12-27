@@ -1,3 +1,4 @@
+import { TaskCompanion } from "../tasks/TaskCompanion";
 import { useEffect, useState } from "react";
 import { api, type AskResult, type Obj } from "../api";
 import { useAction, usePlatform } from "../store";
@@ -5,7 +6,7 @@ import { Btn, Drawer, Empty, Field, TableWrap, TextInput } from "../ui";
 
 /** 右下角「问一问」：带本体依据的回答，随时可开，不打断当前页面。 */
 export function AiDrawer() {
-  const { aiOpen, setAiOpen, wid, aiContext, setAiContext, go, confirm, objectTypes } = usePlatform();
+  const { aiOpen, setAiOpen, wid, nav, params, aiContext, setAiContext, setTaskIntent, go, confirm, objectTypes } = usePlatform();
   const sampleType = objectTypes[0] || "";
   const [q, setQ] = useState("");
   const [res, setRes] = useState<AskResult | null>(null);
@@ -32,8 +33,10 @@ export function AiDrawer() {
     <Drawer title="问一问" sub="先在本体里检索，再作答，并给出依据" wide onClose={() => setAiOpen(false)}
             footer={<>
               <Btn busy={running} onClick={() => void run()}>提问</Btn>
+              <Btn variant="subtle" onClick={() => { setTaskIntent(q.trim()); setAiOpen(false); go("tasks"); }}>按任务办理</Btn>
               <Btn variant="subtle" onClick={() => setAiOpen(false)}>关闭</Btn>
             </>}>
+      {wid && <TaskCompanion key={wid + (params.task || "")} wid={wid} compact taskId={nav==="tasks" ? params.task : undefined}/>}
       <form onSubmit={e => { e.preventDefault(); void run(); }}>
         <Field label="问题" hint={sampleType
           ? `用业务语言问，例如「${sampleType} 都有哪些？」「${sampleType}/… 现在什么情况？」`

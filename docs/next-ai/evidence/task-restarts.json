@@ -1,0 +1,836 @@
+{
+  "schema": "onto.restart-matrix/1",
+  "created_at": "2026-12-27T11:51:27.427143+00:00",
+  "mode": "local_sqlite_process_exit",
+  "controls": {
+    "connect_data": {
+      "proof": {
+        "columns": 3
+      },
+      "records": {
+        "ontology": 1,
+        "source_snapshot": 1,
+        "task_run": 1
+      }
+    },
+    "create_ontology": {
+      "proof": {
+        "keyed_types": 2,
+        "relations": 1
+      },
+      "records": {
+        "ontology": 1,
+        "task_run": 1
+      }
+    },
+    "configure_mapping": {
+      "proof": {
+        "mappings": 4,
+        "key_fields": 2
+      },
+      "records": {
+        "mapping_draft": 1,
+        "mapping_validation_report": 2,
+        "ontology": 1,
+        "source_snapshot": 2,
+        "task_run": 1
+      }
+    },
+    "publish_ontology": {
+      "proof": {
+        "active_release_matches": true,
+        "deployments": 1
+      },
+      "records": {
+        "deployment_task": 1,
+        "ontology": 1,
+        "task_run": 1
+      }
+    },
+    "query_objects": {
+      "proof": {
+        "vehicles": {
+          "V001": 100,
+          "V002": 20
+        }
+      },
+      "records": {
+        "ontology": 1,
+        "task_run": 1
+      }
+    },
+    "analyze_anomaly": {
+      "proof": {
+        "rule_hits": 1,
+        "actions": 0
+      },
+      "records": {
+        "ontology": 1,
+        "rule": 1,
+        "task_run": 1
+      }
+    },
+    "build_dashboard": {
+      "proof": {
+        "vehicles": {
+          "V001": 100,
+          "V002": 20
+        }
+      },
+      "records": {
+        "ontology": 1,
+        "page_plan_draft": 1,
+        "saved_query": 1,
+        "task_run": 1,
+        "view_artifact": 1
+      }
+    },
+    "create_rule": {
+      "proof": {
+        "rule_hits": 1,
+        "actions": 0
+      },
+      "records": {
+        "ontology": 1,
+        "rule": 1,
+        "task_run": 1
+      }
+    },
+    "execute_action": {
+      "proof": {
+        "balance": 900,
+        "actions": 1
+      },
+      "records": {
+        "action_approval": 1,
+        "action_execution": 1,
+        "action_intent": 1,
+        "action_preview": 1,
+        "ontology": 1,
+        "task_run": 1
+      }
+    },
+    "diagnose_repair": {
+      "proof": {
+        "balance": 900,
+        "actions": 1
+      },
+      "records": {
+        "action_approval": 1,
+        "action_execution": 1,
+        "action_intent": 1,
+        "action_preview": 1,
+        "ontology": 1,
+        "rule": 1,
+        "task_run": 1
+      }
+    }
+  },
+  "cases": [
+    {
+      "template": "connect_data",
+      "step": "inspect_source",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "connect_data",
+      "step": "inspect_source",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "connect_data",
+      "step": "probe_schema",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "connect_data",
+      "step": "probe_schema",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "connect_data",
+      "step": "suggest_mapping",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "connect_data",
+      "step": "suggest_mapping",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "connect_data",
+      "step": "preview_sample",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "connect_data",
+      "step": "preview_sample",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "connect_data",
+      "step": "confirm_ingest",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "connect_data",
+      "step": "confirm_ingest",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_ontology",
+      "step": "define_objects",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_ontology",
+      "step": "define_objects",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_ontology",
+      "step": "define_relations",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_ontology",
+      "step": "define_relations",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_ontology",
+      "step": "suggest_model",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_ontology",
+      "step": "suggest_model",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_ontology",
+      "step": "validate_model",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_ontology",
+      "step": "validate_model",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_ontology",
+      "step": "save_draft",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_ontology",
+      "step": "save_draft",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "configure_mapping",
+      "step": "choose_source",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "configure_mapping",
+      "step": "choose_source",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "configure_mapping",
+      "step": "suggest_mapping",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "configure_mapping",
+      "step": "suggest_mapping",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "configure_mapping",
+      "step": "review_mapping",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "configure_mapping",
+      "step": "review_mapping",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "configure_mapping",
+      "step": "save_mapping",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "configure_mapping",
+      "step": "save_mapping",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "validate_ontology",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "validate_ontology",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "review_diff",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "review_diff",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "explain_diff",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "explain_diff",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "approve_publish",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "approve_publish",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "publish_release",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "publish_release",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "confirmed"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "verify_health",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "publish_ontology",
+      "step": "verify_health",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "query_objects",
+      "step": "resolve_scope",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "query_objects",
+      "step": "resolve_scope",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "query_objects",
+      "step": "interpret_intent",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "query_objects",
+      "step": "interpret_intent",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "query_objects",
+      "step": "build_query",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "query_objects",
+      "step": "build_query",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "query_objects",
+      "step": "run_query",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "query_objects",
+      "step": "run_query",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "query_objects",
+      "step": "verify_result",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "query_objects",
+      "step": "verify_result",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "analyze_anomaly",
+      "step": "define_baseline",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "analyze_anomaly",
+      "step": "define_baseline",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "analyze_anomaly",
+      "step": "calculate_anomaly",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "analyze_anomaly",
+      "step": "calculate_anomaly",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "analyze_anomaly",
+      "step": "inspect_drivers",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "analyze_anomaly",
+      "step": "inspect_drivers",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "analyze_anomaly",
+      "step": "propose_actions",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "analyze_anomaly",
+      "step": "propose_actions",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "build_dashboard",
+      "step": "choose_data",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "build_dashboard",
+      "step": "choose_data",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "build_dashboard",
+      "step": "compose_layout",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "build_dashboard",
+      "step": "compose_layout",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "build_dashboard",
+      "step": "preview_dashboard",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "build_dashboard",
+      "step": "preview_dashboard",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "build_dashboard",
+      "step": "save_dashboard",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "build_dashboard",
+      "step": "save_dashboard",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_rule",
+      "step": "define_scope",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_rule",
+      "step": "define_scope",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_rule",
+      "step": "draft_condition",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_rule",
+      "step": "draft_condition",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_rule",
+      "step": "test_rule",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_rule",
+      "step": "test_rule",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_rule",
+      "step": "review_rule",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_rule",
+      "step": "review_rule",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_rule",
+      "step": "activate_rule",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "create_rule",
+      "step": "activate_rule",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "execute_action",
+      "step": "validate_input",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "execute_action",
+      "step": "validate_input",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "execute_action",
+      "step": "preview_impact",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "execute_action",
+      "step": "preview_impact",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "execute_action",
+      "step": "explain_impact",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "execute_action",
+      "step": "explain_impact",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "execute_action",
+      "step": "approve_action",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "execute_action",
+      "step": "approve_action",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "execute_action",
+      "step": "invoke_action",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "execute_action",
+      "step": "invoke_action",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "confirmed"
+    },
+    {
+      "template": "execute_action",
+      "step": "verify_outcome",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "execute_action",
+      "step": "verify_outcome",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "collect_evidence",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "collect_evidence",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "identify_cause",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "identify_cause",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "propose_fix",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "propose_fix",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "approve_fix",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "approve_fix",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "apply_fix",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "apply_fix",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "confirmed"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "verify_fix",
+      "boundary": "claimed",
+      "passed": true,
+      "outcome": "not_dispatched"
+    },
+    {
+      "template": "diagnose_repair",
+      "step": "verify_fix",
+      "boundary": "before_checkpoint",
+      "passed": true,
+      "outcome": "not_dispatched"
+    }
+  ],
+  "summary": {
+    "total": 100,
+    "passed": 100,
+    "confirmed": 3
+  }
+}

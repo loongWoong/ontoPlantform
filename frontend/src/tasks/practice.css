@@ -1,0 +1,33 @@
+.practice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px;
+  margin-block: 10px 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.practice :is(.btn-row, .field, p) { margin: 0; }
+.practice .field { max-width: 460px; min-width: 0; }
+.practice :is(select, input) { width: 100%; min-width: 0; }
+.practice-score, .practice form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  align-items: baseline;
+}
+.practice form { align-items: start; gap: 12px; }
+.practice form .field { flex: 1 1 276px; }
+.practice form button { margin-top: 24px; }
+.practice-score strong { display: inline-flex; gap: 6px; align-items: center; }
+.practice-score span { font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.practice-score .practice-time { color: var(--ink); }
+@media (max-width: 680px) {
+  .practice { padding: 12px; }
+  .practice form { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .practice form button { margin: 0; justify-self: start; }
+}

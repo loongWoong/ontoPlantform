@@ -7,7 +7,7 @@ import hashlib
 import json
 from typing import Any
 
-from ..errors import NotFoundError, ValidationError
+from ..errors import AccessDeniedError, NotFoundError, ValidationError
 from .common import ApplicationContext
 
 TEMPLATE_SCHEMA = "onto.task-template/1"
@@ -22,7 +22,7 @@ def _st(sid: str, title: str, deps: list[str], route: str, label: str,
         "id": sid, "title": title, "depends_on": deps, "manual_entry": {
             "label": label, "route": route}, "input_keys": list(keys),
         "requires_model": model, "requires_approval": approval,
-        "kind": "approval" if approval else "noop",
+        "kind": "business",
         "checkpoint": f"after:{sid}",
     }
 
@@ -31,7 +31,7 @@ TEMPLATES: list[dict] = [
     {
         "id": "connect_data", "title": "接入数据", "category": "data",
         "description": "从数据源接入数据集，先探查结构与样例再确认写入。",
-        "required": {"source": "数据源标识（例如 mysql 或 crm）",
+        "required": {"source": "已配置的数据源 ID",
                      "dataset": "要接入的数据集或表名"},
         "optional": {"connection": "现有连接引用", "mode": "同步方式"},
         "example": {"source": "mysql", "dataset": "toll_records"},
@@ -40,14 +40,14 @@ TEMPLATES: list[dict] = [
             _st("probe_schema", "探查字段结构", ["inspect_source"], "data", "查看字段", ("dataset",)),
             _st("suggest_mapping", "生成接入建议", ["probe_schema"], "data", "确认映射", ("dataset",), True),
             _st("preview_sample", "预览数据样例", ["suggest_mapping"], "data", "查看样例"),
-            _st("confirm_ingest", "确认接入", ["preview_sample"], "data", "确认写入", approval=True),
+            _st("confirm_ingest", "确认接入元数据", ["preview_sample"], "data", "确认写入", approval=True),
         ],
     },
     {
         "id": "create_ontology", "title": "创建本体", "category": "ontology",
         "description": "创建对象类型、关系和术语，先形成可校验的本体草稿。",
         "required": {"name": "本体名称"},
-        "optional": {"description": "业务说明", "domain": "业务域"},
+        "optional": {"description": "业务说明", "objects": "对象定义列表", "relations": "关系列表"},
         "example": {"name": "高速运营", "description": "高速收费站与车辆"},
         "steps": [
             _st("define_objects", "定义对象类型", [], "ontology", "编辑对象", ("name",)),
@@ -62,7 +62,7 @@ TEMPLATES: list[dict] = [
         "description": "将数据源字段映射到对象类型属性，并验证映射结果。",
         "required": {"source": "数据源标识", "object_type": "目标对象类型",
                      "mappings": "源字段到目标属性的映射"},
-        "optional": {"filters": "预处理过滤条件"},
+        "optional": {"asset": "资产名称", "draft_ref": "目标草稿", "key_fields": "主键属性列表"},
         "example": {"source": "mysql", "object_type": "Vehicle", "mappings": {"plate": "plate"}},
         "steps": [
             _st("choose_source", "选择数据源", [], "data", "查看数据源", ("source",)),
@@ -74,7 +74,7 @@ TEMPLATES: list[dict] = [
     {
         "id": "publish_ontology", "title": "发布本体", "category": "ontology",
         "description": "校验本体版本、审阅变化并发布，发布前需要明确批准。",
-        "required": {"version": "待发布版本"},
+        "required": {"version": "待部署的不可变发布 ID（rel_…）"},
         "optional": {"notes": "发布说明"},
         "example": {"version": "v1.0", "notes": "增加收费站对象"},
         "steps": [
@@ -90,7 +90,7 @@ TEMPLATES: list[dict] = [
         "id": "query_objects", "title": "查询对象", "category": "explore",
         "description": "解析问题、构造过滤条件并查询对象，返回可验证结果。",
         "required": {"object_type": "查询对象类型"},
-        "optional": {"filters": "过滤条件", "limit": "返回数量"},
+        "optional": {"paths": "运行时或已授权的虚拟查询，按路径先后决定冲突时的取值", "filters": "过滤条件", "limit": "返回数量"},
         "example": {"object_type": "Vehicle", "filters": {"status": "active"}},
         "steps": [
             _st("resolve_scope", "明确查询范围", [], "explore", "查看对象", ("object_type",)),
@@ -104,7 +104,7 @@ TEMPLATES: list[dict] = [
         "id": "analyze_anomaly", "title": "分析异常", "category": "explore",
         "description": "建立基线、定位异常并给出可人工核查的解释。",
         "required": {"object_type": "需要分析的对象类型"},
-        "optional": {"metric": "指标", "time_range": "时间范围"},
+        "optional": {"rule_version": "规则版本", "object_refs": "样本对象列表", "time_range": "时间范围"},
         "example": {"object_type": "TollStation", "metric": "traffic"},
         "steps": [
             _st("define_baseline", "定义基线与窗口", [], "explore", "查看基线", ("object_type", "time_range")),
@@ -117,20 +117,20 @@ TEMPLATES: list[dict] = [
         "id": "build_dashboard", "title": "生成驾驶舱", "category": "application",
         "description": "从分析目标生成驾驶舱页面，先预览再保存。",
         "required": {"title": "驾驶舱标题"},
-        "optional": {"dataset": "数据集", "audience": "目标角色"},
+        "optional": {"query_refs": "已保存的查询列表", "audience": "目标角色"},
         "example": {"title": "高速运营驾驶舱", "dataset": "toll_records"},
         "steps": [
             _st("choose_data", "选择数据", [], "application", "查看数据", ("title", "dataset")),
             _st("compose_layout", "生成布局", ["choose_data"], "application", "调整布局", model=True),
             _st("preview_dashboard", "预览驾驶舱", ["compose_layout"], "application", "查看预览"),
-            _st("save_dashboard", "保存应用", ["preview_dashboard"], "application", "保存应用"),
+            _st("save_dashboard", "保存驾驶舱草稿", ["preview_dashboard"], "application", "保存应用"),
         ],
     },
     {
         "id": "create_rule", "title": "创建规则", "category": "governance",
         "description": "定义规则作用域、条件与严重级别，测试后审批启用。",
         "required": {"name": "规则名称", "condition": "触发条件"},
-        "optional": {"severity": "严重级别", "actions": "触发动作"},
+        "optional": {"object_type": "目标类型", "object_refs": "试运行对象列表", "severity": "严重级别"},
         "example": {"name": "收费站拥堵", "condition": "status == 'congested'", "severity": "high"},
         "steps": [
             _st("define_scope", "定义规则作用域", [], "governance", "查看规则", ("name",)),
@@ -143,7 +143,7 @@ TEMPLATES: list[dict] = [
     {
         "id": "execute_action", "title": "执行业务动作", "category": "governance",
         "description": "校验能力输入、预览影响、批准后通过统一执行账本调用。",
-        "required": {"capability_id": "能力标识", "target": "目标对象引用"},
+        "required": {"capability_id": "已注册业务动作 action_ref", "target": "目标对象引用"},
         "optional": {"args": "能力参数"},
         "example": {"capability_id": "Vehicle.recharge", "target": "Vehicle/V001", "args": {"amount": 10}},
         "steps": [
@@ -159,7 +159,9 @@ TEMPLATES: list[dict] = [
         "id": "diagnose_repair", "title": "诊断修复", "category": "governance",
         "description": "收集故障证据、定位原因、审批修复并验证恢复。",
         "required": {"symptom": "故障症状描述"},
-        "optional": {"object_ref": "相关对象引用", "component": "组件"},
+        "optional": {"object_ref": "故障对象引用", "component": "组件",
+                     "rule_version": "待消除的异常规则版本", "action_ref": "已注册修复动作",
+                     "args": "动作参数"},
         "example": {"symptom": "投影持续漂移", "component": "projection"},
         "steps": [
             _st("collect_evidence", "收集故障证据", [], "governance", "查看证据", ("symptom",)),
@@ -171,6 +173,15 @@ TEMPLATES: list[dict] = [
         ],
     },
 ]
+# Missing structured definitions are manual checkpoints, never inferred writes.
+AUTOMATION_INPUTS = {
+    "create_ontology": ("objects",),
+    "configure_mapping": ("draft_ref", "asset", "key_fields"),
+    "analyze_anomaly": ("object_refs", "rule_version"),
+    "build_dashboard": ("query_refs",),
+    "create_rule": ("object_type", "object_refs"),
+}
+
 TEMPLATE_BY_ID = {row["id"]: row for row in TEMPLATES}
 
 
@@ -229,7 +240,7 @@ class TaskTemplateLibrary:
             value = inputs.get(name)
             if value is None or value == "" or value == [] or value == {}:
                 missing.append(name)
-            elif isinstance(value, list) and len(value) > 1:
+            elif name != "mappings" and isinstance(value, list) and len(value) > 1:
                 ambiguous.append(name)
             elif (isinstance(value, dict) and isinstance(value.get("candidates"), list)
                   and len(value["candidates"]) > 1):
@@ -241,6 +252,20 @@ class TaskTemplateLibrary:
         steps = []
         for raw in template["steps"]:
             step = deepcopy(raw)
+            missing_execution = [k for k in AUTOMATION_INPUTS.get(template["id"], ()) if not inputs.get(k)]
+            if template["id"] == "create_rule" and not isinstance(inputs.get("condition"), dict):
+                missing_execution.append("condition")
+            if template["id"] == "diagnose_repair" and step["id"] != "collect_evidence":
+                missing_execution.extend(k for k in ("object_ref", "rule_version", "action_ref")
+                                         if not inputs.get(k))
+            if missing_execution:
+                step["requires_approval"] = False
+                step["kind"] = "manual"
+                step["manual_entry"]["required_inputs"] = missing_execution
+            else:
+                step.update(kind="business", max_attempts=1)
+            if not missing_execution and step["id"] == "save_mapping":
+                step["requires_approval"] = True
             entry = step.get("manual_entry") or {}
             if entry.get("route"):
                 entry = dict(entry)
@@ -261,13 +286,16 @@ class TaskTemplateLibrary:
         plan = self._find_plan(workspace_id, plan_ref)
         if plan is None:
             raise NotFoundError(f"task plan not found: {plan_ref!r}")
+        if plan.get("actor") != actor:
+            raise AccessDeniedError("plan belongs to another user")
         return deepcopy(plan)
 
     def plan(self, workspace_id: str, actor: str, template_id: str,
              inputs: dict | None = None, context_ref: str | None = None,
              *, persist: bool = True, invalidate: bool = True) -> dict:
-        if persist or invalidate:
-            self._ctx.require(actor, workspace_id, "editor")
+        if type(persist) is not bool or type(invalidate) is not bool or (persist and not invalidate):
+            raise ValidationError("persisted plans must invalidate obsolete plans")
+        self._ctx.require(actor, workspace_id, "editor" if persist else "viewer")
         template = TEMPLATE_BY_ID.get(template_id)
         if template is None:
             raise NotFoundError(f"unknown task template: {template_id!r}")
@@ -279,7 +307,7 @@ class TaskTemplateLibrary:
             context = self._platform.context.get(workspace_id, actor, context_ref)
         missing, ambiguous = self._validate_inputs(template, inputs)
         context_version = context.get("version") if context else None
-        digest = _digest({"template_id": template_id, "template_version": 1,
+        digest = _digest({"actor": actor, "template_id": template_id, "template_version": 2,
                           "inputs": inputs, "context_ref": context_ref,
                           "context_version": context_version})
         plan_version = digest[:24]
@@ -291,60 +319,84 @@ class TaskTemplateLibrary:
         record = {
             "id": plan_ref, "schema": TEMPLATE_SCHEMA, "plan_ref": plan_ref,
             "workspace_id": workspace_id, "template_id": template_id,
-            "template_version": 1, "template_title": template["title"],
+            "template_version": 2, "template_title": template["title"],
             "plan_version": plan_version, "input_digest": digest,
             "inputs": inputs, "inputs_digest": digest, "context_ref": context_ref,
             "context_version": context_version, "steps": steps,
+            "manual_steps": [step["id"] for step in steps if step["kind"] == "manual"],
+            "execution_inputs": sorted({key for step in steps
+                                        for key in step["manual_entry"].get("required_inputs", [])}),
             "missing": missing, "ambiguous": ambiguous, "status": status,
-            "ready": status == "ready", "created_at": now, "updated_at": now,
+            "ready": status == "ready",
+            "execution_ready": status == "ready" and all(s["kind"] == "business" for s in steps),
+            "created_at": now, "updated_at": now,
             "actor": actor, "approvals_valid": True, "supersedes": [],
         }
         if not persist:
             return record
-        for old in list(self._ctx.repo.list(TASK_PLAN_KIND, workspace_id)):
-            if old.get("id") == plan_ref:
-                continue
-            if (old.get("template_id") != template_id
-                    or old.get("context_ref") != context_ref
-                    or old.get("status") == "superseded"):
-                continue
-            if old.get("input_digest") == digest:
-                continue
-            old["status"] = "superseded"
-            old["approvals_valid"] = False
-            old["superseded_by"] = plan_ref
-            old["superseded_at"] = now
-            old["updated_at"] = now
-            with self._ctx.transaction():
-                self._ctx.repo.put(TASK_PLAN_KIND, workspace_id, old["id"], old)
-            record["supersedes"].append(old["id"])
-            if invalidate and hasattr(self._platform, "task_workflow"):
-                self._platform.task_workflow.invalidate_plan(
-                    workspace_id, actor, old["id"],
-                    "upstream inputs changed; replan required", plan_ref)
         with self._ctx.transaction():
+            previous = self._ctx.repo.get(TASK_PLAN_KIND, workspace_id, plan_ref)
+            if previous and previous.get("superseded_by"):
+                raise ValidationError("plan already superseded; use a new task context")
+            if previous:
+                return deepcopy(previous)
+            for old in list(self._ctx.repo.list(TASK_PLAN_KIND, workspace_id)):
+                if old.get("id") == plan_ref:
+                    continue
+                if (not context_ref or old.get("actor") != actor or old.get("template_id") != template_id
+                        or old.get("context_ref") != context_ref
+                        or old.get("status") == "superseded"):
+                    continue
+                if old.get("input_digest") == digest:
+                    continue
+                old["status"] = "superseded"
+                old["approvals_valid"] = False
+                old["superseded_by"] = plan_ref
+                old["superseded_at"] = now
+                old["updated_at"] = now
+                self._ctx.repo.put(TASK_PLAN_KIND, workspace_id, old["id"], old)
+                record["supersedes"].append(old["id"])
+                if hasattr(self._platform, "task_workflow"):
+                    self._platform.task_workflow.invalidate_plan(
+                        workspace_id, actor, old["id"],
+                        "upstream inputs changed; replan required", plan_ref)
             self._ctx.repo.put(TASK_PLAN_KIND, workspace_id, plan_ref, record)
             self._ctx.audit_event(actor, workspace_id, "task.plan", plan_ref,
-                                  {"template_id": template_id, "status": status,
-                                   "missing": missing, "ambiguous": ambiguous})
+                                      {"template_id": template_id, "status": status,
+                                       "missing": missing, "ambiguous": ambiguous})
         return deepcopy(record)
 
     def instantiate(self, workspace_id: str, actor: str, plan_ref: str,
                     task_id: str | None = None) -> dict:
+        with self._ctx.transaction():
+            return self._instantiate(workspace_id, actor, plan_ref, task_id)
+
+    def _instantiate(self, workspace_id: str, actor: str, plan_ref: str,
+                     task_id: str | None, preview_digest: str | None = None) -> dict:
         self._ctx.require(actor, workspace_id, "editor")
         plan = self._find_plan(workspace_id, plan_ref)
         if plan is None:
             raise NotFoundError(f"task plan not found: {plan_ref!r}")
+        if plan["actor"] != actor:
+            raise AccessDeniedError("plan belongs to another user")
+        if plan.get("template_version") != 2:
+            raise ValidationError("legacy template plan; replan before instantiating")
         if plan.get("status") != "ready":
             raise ValidationError(
                 f"task plan is not ready ({plan.get('status')}): "
                 f"missing={plan.get('missing')} ambiguous={plan.get('ambiguous')}")
         if plan.get("superseded_by"):
             raise ValidationError("task plan was superseded; replan first")
-        task = self._platform.task_workflow.start(
-            workspace_id, actor, task_id or plan_ref,
+        context_task = None
+        if plan.get("context_ref"):
+            context_task = self._platform.context.get(workspace_id, actor, plan["context_ref"])["task_id"]
+            if task_id and task_id != context_task:
+                raise ValidationError("workflow task_id differs from bound context")
+        task = self._platform.task_workflow._start(
+            workspace_id, actor, task_id or context_task or plan_ref,
             deepcopy(plan["steps"]), inputs=deepcopy(plan["inputs"]),
             metadata={"plan_ref": plan["plan_ref"], "template_id": plan["template_id"],
+                      "preview_digest": preview_digest,
                       "template_version": plan.get("template_version"),
                       "input_digest": plan.get("input_digest"),
                       "context_ref": plan.get("context_ref")})
@@ -402,6 +454,7 @@ class TaskTemplateLibrary:
                             "manual_entry": first_failure.get("manual_entry")}
         return {
             "template_id": template_id, "scenario": scenario, "ok": ok,
+            "source": "planning_simulation", "executed": False, "release_eligible": False,
             "plan_version": plan["plan_version"], "status": plan["status"],
             "missing": plan["missing"], "ambiguous": plan["ambiguous"],
             "steps": [{"id": s["id"], "status": s["status"],

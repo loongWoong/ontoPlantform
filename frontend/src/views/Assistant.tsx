@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Sparkle } from "@phosphor-icons/react";
 import { api, type AskResult, type Obj } from "../api";
 import { toChoice, useAction, usePlatform } from "../store";
+import { TaskCompanion } from "../tasks/TaskCompanion";
 import { LlmPicker } from "../LlmPicker";
 import {
   Btn, Card, Empty, Field, Loading, PageHead, Select, TableWrap, Tag, TextInput, Timeline,
@@ -12,7 +13,7 @@ import { ValueView } from "../components/ValueView";
 import { executionStatus } from "../lib/status";
 
 export function AssistantView() {
-  const { wid, objectTypes, go } = usePlatform();
+  const { wid, objectTypes, go, setTaskIntent } = usePlatform();
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState<AskResult | null>(null);
   const [asked, setAsked] = useState("");
@@ -48,6 +49,7 @@ export function AssistantView() {
         )}
       />
 
+      {wid && <TaskCompanion key={wid} wid={wid}/>}
       <div className="layout cols-2">
         <Card title="问业务世界" sub="用业务语言提问，回答里会列出依据。">
           <form className="panel-form" onSubmit={e => { e.preventDefault(); void run(); }}>
@@ -61,6 +63,7 @@ export function AssistantView() {
             </Field>
             <div className="btn-row">
               <Btn type="submit" busy={running}><Sparkle size={14} /> 提问</Btn>
+              <Btn variant="subtle" onClick={() => { setTaskIntent(question.trim()); go("tasks"); }}>按任务办理</Btn>
               {!suggestions.length && <span className="muted small">先去「本体」发布，才有东西可问。</span>}
             </div>
             {!!suggestions.length && (
@@ -146,7 +149,7 @@ function AnswerObjects({ objects }: { objects: Obj[] }) {
 }
 
 function GoalRunner() {
-  const { wid, llm, objectTypes, toast, params } = usePlatform();
+  const { wid, llm, objectTypes, toast, params, go, setTaskIntent } = usePlatform();
   const [goal, setGoal] = useState("");
   const [steps, setSteps] = useState("8");
   const [contextRef, setContextRef] = useState(
@@ -190,7 +193,7 @@ function GoalRunner() {
   const status = run ? executionStatus(run) : null;
   const sampleType = objectTypes[0] || "对象";
   return (
-    <Card title="交给它一件事" sub="不是问答，是让它自己规划：观察 → 行动 → 结论；结论以任务状态与完成校验为准。"
+    <Card title="交给它一件事" sub="需要逐步确认或交给其他人继续时，先生成任务计划。"
           aside={<Tag kind={llm.mode === "demo" ? "warn" : "plain"}>
             {llm.mode === "demo" ? "演示模式" : llm.mode === "openai" ? llm.model || "工作空间模型" : "平台默认模型"}
           </Tag>}>
@@ -202,7 +205,7 @@ function GoalRunner() {
                        : "说明你要完成的业务任务"}
                      onChange={e => setGoal(e.target.value)} />
         </Field>
-        <Field label="最多步数" hint="步数越多越聪明，也越慢。">
+        <Field label="最多步数" hint="限制本次规划能执行的最大步数。">
           <TextInput className="w-xs" type="number" min={1} max={24} value={steps} onChange={e => setSteps(e.target.value)} />
         </Field>
         <Field label="引用当前对象" hint="可选：Type/Id，多个用逗号分隔；平台会按当前身份读取并脱敏。">
@@ -219,7 +222,8 @@ function GoalRunner() {
         </Field>
         <LlmPicker />
         <div className="btn-row">
-          <Btn type="submit" busy={running}>开始</Btn>
+          <Btn disabled={!goal.trim() || running} onClick={() => { setTaskIntent(goal.trim()); go("tasks"); }}>生成任务计划</Btn>
+          <Btn type="submit" variant="subtle" busy={running}>运行自主助手</Btn>
         </div>
       </form>
 

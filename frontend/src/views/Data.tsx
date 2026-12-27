@@ -1,3 +1,4 @@
+import { TaskEntry } from "../tasks/TaskEntry";
 import { MappingFields } from "./ReadBinding";
 import { useState } from "react";
 import { ArrowClockwise, PencilSimple, Plugs, PlugsConnected, Table, Trash } from "@phosphor-icons/react";
@@ -94,6 +95,7 @@ export function DataView() {
           <span>同步方式 <b>按需触发</b></span>
         </>}
         actions={<>
+          {sources.length > 0 && <TaskEntry choices={["connect_data","configure_mapping"]}/>}
           <Btn variant="subtle" onClick={load.reload} busy={load.loading}>
             <ArrowClockwise size={14} /> 刷新
           </Btn>

@@ -219,3 +219,18 @@ def test_app_delivery_http_bundle_preview_publish_export_download(platform, http
     assert downloaded["sections"][0]["columns"] == ["unit", "value"]
     status, got = http_get(base, prefix + f"/app/published/{published['published_ref']}?user=viewer_user")
     assert status == 200 and got["app_name"] == "HTTP收费异常应用"
+
+def test_legacy_metric_rows_are_only_available_to_owner(platform):
+    wid = seed_workspace(platform)
+    _artifact(platform, wid)
+    ref = "query_app_rank"
+    for role in ("editor", "viewer"):
+        platform.workspaces.add_member(wid, role, role, "admin")
+        with pytest.raises(AccessDeniedError):
+            platform.query.get(wid, role, ref)
+    row = platform.query.get(wid, "admin", ref)
+    for change in ({"kind": "object"}, {"created_by": None}, {"schema": "new"}):
+        platform.ctx.repo.put("saved_query", wid, ref, {**row, **change})
+        with pytest.raises(AccessDeniedError):
+            platform.query.get(wid, "admin", ref)
+

@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 import sqlite3
 import sys
 import types
@@ -40,7 +41,7 @@ def test_live_batch(platform, trace, tmp_path):
     data = run(platform, trace)
     assert [s["rows"] for s in data["meta"]["steps"]] == [2, 6]
     assert dict(reconcile(data, closed_batch=True)) == {"P001": "一致", "P006": "一致"}
-    with sqlite3.connect(tmp_path / "splits.db") as db:
+    with closing(sqlite3.connect(tmp_path / "splits.db")) as db, db:
         db.execute("UPDATE splits SET amount=14.99 WHERE id='SPL-P001-SEC-A'")
     assert dict(reconcile(run(platform, trace), closed_batch=True))["P001"] == "差额 0.01"
     assert not gateway.find_objects("PassRecord")
@@ -116,7 +117,7 @@ def test_schema_drift(platform, trace, tmp_path):
         run(platform, trace)
     assert not path.exists()
     (tmp_path / "offline.db").rename(path)
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("ALTER TABLE passes RENAME COLUMN fee TO missing")
     with pytest.raises(ValidationError, match="drift"):
         run(platform, trace)
@@ -158,7 +159,7 @@ def test_cache_version_and_window(platform, trace, tmp_path):
     publish(platform, trace)
     first = run(platform, trace)
     assert not first["meta"]["steps"][0]["cache_hit"]
-    with sqlite3.connect(tmp_path / "passes.db") as db:
+    with closing(sqlite3.connect(tmp_path / "passes.db")) as db, db:
         db.execute("UPDATE passes SET fee=41 WHERE pid='P001'")
     assert run(platform, trace)["meta"]["steps"][0]["cache_hit"]
     publish(platform, trace)
@@ -283,7 +284,7 @@ def test_external_smart_view_without_projection(platform, trace, tmp_path):
     assert len([n for n in data["bundle"]["relationship"]["nodes"]
                 if n.get("type") == "SplitResult"]) == 3
     assert len([e for e in platform.ctx.audit.list(wid) if e["action"] == "query.external"]) == 1
-    with sqlite3.connect(tmp_path / "splits.db") as db:
+    with closing(sqlite3.connect(tmp_path / "splits.db")) as db, db:
         db.execute("UPDATE splits SET amount=14.99 WHERE id='SPL-P001-SEC-A'")
     updated = compile_trace(platform, trace)
     assert dict(reconcile(updated["query"], closed_batch=True))["P001"] == "差额 0.01"
@@ -321,7 +322,7 @@ def test_live_rule_evidence(platform, trace, tmp_path):
     assert not compile_trace(platform, trace)["bundle"]["rule"]["evaluations"]
     published = rules.publish(wid, "admin", rule["id"])
     for amount, hit in [(45, True), (20, False)]:
-        with sqlite3.connect(tmp_path / "passes.db") as db:
+        with closing(sqlite3.connect(tmp_path / "passes.db")) as db, db:
             db.execute("UPDATE passes SET fee=?", (amount,))
         result = compile_trace(platform, trace)
         item, = result["bundle"]["rule"]["evaluations"]
@@ -445,7 +446,7 @@ def test_source_timeout_is_a_typed_retryable_failure(platform, trace, monkeypatc
 
 def test_source_field_drift_has_its_own_error(platform, trace, tmp_path):
     path = tmp_path / "passes.db"
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("ALTER TABLE passes RENAME COLUMN fee TO missing")
     with pytest.raises(QueryFieldMismatchError, match="missing") as failed:
         run(platform, trace)

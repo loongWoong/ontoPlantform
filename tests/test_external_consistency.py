@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 
 import pytest
@@ -51,7 +52,7 @@ def test_multi_source_reads_declare_independent_reads_and_each_step_time(route):
 def test_result_digest_changes_when_source_data_changes(route):
     platform, wid, aid, tmp = route
     first = _run(route)
-    with sqlite3.connect(tmp / "passes.db") as db:
+    with closing(sqlite3.connect(tmp / "passes.db")) as db, db:
         db.execute("UPDATE passes SET fee=49 WHERE pid='P006'")
     second = _run(route)
     assert first["meta"]["result_digest"] != second["meta"]["result_digest"]

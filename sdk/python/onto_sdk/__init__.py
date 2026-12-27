@@ -3,11 +3,11 @@
 from .client import (
     OntoAccessDeniedError, OntoClient, OntoConflictError, OntoConnectionError,
     OntoError, OntoNotFoundError, OntoTimeoutError, OntoValidationError,
-    PageIterator, TaskReference,
+    PageIterator, TaskGuide, TaskReference,
 )
 
 __all__ = [
-    "OntoClient", "TaskReference", "PageIterator", "OntoError",
+    "OntoClient", "TaskGuide", "TaskReference", "PageIterator", "OntoError",
     "OntoValidationError", "OntoAccessDeniedError", "OntoNotFoundError",
     "OntoConflictError", "OntoTimeoutError", "OntoConnectionError",
 ]

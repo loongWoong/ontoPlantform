@@ -193,3 +193,27 @@ def test_ci_http_describe_plan_evaluate_and_report(platform, http_server):
     assert status == 200 and rollback["report_ref"]
     status, report = http_get(base, prefix + f"/ci/reports/{rollback['report_ref']}?user=admin")
     assert status == 200 and report["report"]["suite"] == "rollback"
+
+
+def test_release_bundle_rejects_simulation_and_missing_suite(platform):
+    import pytest
+    from scripts.check_release_reports import check
+    from onto_platform.application.industry_fixtures import FIXTURES
+
+    bundle = {"commit": "review", "reports": {}}
+    for key, fixture in FIXTURES.items():
+        manifest = platform.fixtures.freeze(key, fixture["oracle_ref"], fixture["revision"])
+        rows = _full_release_reports(platform, manifest)
+        for row in rows:
+            row.update(source="live", source_refs=["receipt"])
+        bundle["reports"][key] = rows
+    assert all(r["allow"] for r in check(platform, bundle, "review").values())
+    rows = next(iter(bundle["reports"].values()))
+    matrix = next(r for r in rows if r["suite"] == "model_matrix")
+    matrix["source"] = "simulation"
+    with pytest.raises(ValueError, match="live model"):
+        check(platform, bundle, "review")
+    matrix["source"] = "live"
+    rows.pop()
+    with pytest.raises(ValueError, match="one report"):
+        check(platform, bundle, "review")

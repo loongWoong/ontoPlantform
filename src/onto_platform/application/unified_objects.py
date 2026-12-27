@@ -150,15 +150,31 @@ class UnifiedObjectQuery:
                     raise ValidationError("virtual path params must be an object")
                 from .application_usecases import RunAppQuery
 
-                result = RunAppQuery(ctx)(workspace_id, app_id, actor, alias,
-                                          params=params)
-                rows = list(result.get("objects") or [])
-                meta = result.get("meta") or {}
+                revision = descriptor.get("revision")
+                if revision is not None and (not isinstance(revision, str) or not revision):
+                    raise ValidationError("请提供有效的读取计划版本。")
+                # Standard tasks bind a revision. A saved query must use the same
+                # agent permissions and page semantics as its originating task.
+                execute = RunAppQuery(ctx)
+                rows, seen, cursor, pages = [], set(), None, 0
+                while True:
+                    result = execute(workspace_id, app_id, actor, alias, params=params, cursor=cursor,
+                                     agent=revision is not None, expected_revision=revision)
+                    pages += 1
+                    rows.extend(result.get("objects") or [])
+                    meta = result.get("meta") or {}
+                    if revision is None or meta.get("complete") is True:
+                        break
+                    cursor = meta.get("next_cursor")
+                    if (type(cursor) not in (int, str) or cursor in seen or pages >= 100
+                            or any(s.get("truncated") and s.get("path") for s in meta.get("steps", []))):
+                        raise ValidationError("读取计划未能完整返回对象，请缩小查询范围或调整源端分页。")
+                    seen.add(cursor)
                 label = f"{app_id}/{alias}"
                 summary = {"index": index, "kind": "virtual", "label": label,
                            "path_id": label, "app_id": app_id, "alias": alias,
                            "status": "ok", "returned": len(rows),
-                           "revision": meta.get("revision"),
+                           "revision": meta.get("revision"), "pages": pages,
                            "trace_id": meta.get("trace_id"),
                            "read_at": meta.get("consistency_detail", {}).get(
                                "latest_read_at")}

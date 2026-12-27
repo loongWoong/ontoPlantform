@@ -1,4 +1,4 @@
-import { lazy, Suspense, Component, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { lazy, Suspense, Component, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import {
   CaretRight, Command as CommandIcon, Graph, MagnifyingGlass,
   SidebarSimple, Sparkle, SquaresFour,
@@ -11,22 +11,24 @@ import { CommandPalette } from "./CommandPalette";
 import { NAV, PAGE_LABEL } from "./nav";
 import { topModal } from "./lib/modal";
 import { Workbench } from "./views/Workbench";
-import { OntologyView } from "./views/Ontology";
-import { DataView } from "./views/Data";
-import { CapabilityView } from "./views/Capability";
-import { ApplicationView } from "./views/Application";
-import { StateView } from "./views/StateBrowser";
-import { MetricsView } from "./views/MetricsView";
-import { SmartUIView } from "./views/SmartUI";
-import { AIView } from "./views/AIView";
-import { AssistantView } from "./views/Assistant";
-import { SettingsView } from "./views/Settings";
-import { SecurityView } from "./views/Security";
+const OntologyView = lazy(async () => ({default: (await import("./views/Ontology")).OntologyView}));
+const DataView = lazy(async () => ({default: (await import("./views/Data")).DataView}));
+const CapabilityView = lazy(async () => ({default: (await import("./views/Capability")).CapabilityView}));
+const ApplicationView = lazy(async () => ({default: (await import("./views/Application")).ApplicationView}));
+const StateView = lazy(async () => ({default: (await import("./views/StateBrowser")).StateView}));
+const MetricsView = lazy(async () => ({default: (await import("./views/MetricsView")).MetricsView}));
+const SmartUIView = lazy(async () => ({default: (await import("./views/SmartUI")).SmartUIView}));
+const AIView = lazy(async () => ({default: (await import("./views/AIView")).AIView}));
+const AssistantView = lazy(async () => ({default: (await import("./views/Assistant")).AssistantView}));
+const SettingsView = lazy(async () => ({default: (await import("./views/Settings")).SettingsView}));
+const SecurityView = lazy(async () => ({default: (await import("./views/Security")).SecurityView}));
 
+const TaskCenter = lazy(() => import("./views/TaskCenter"));
 const OperationsView = lazy(async () => ({default: (await import("./views/Operations")).OperationsView}));
 
-const VIEWS: Record<string, () => ReactElement> = {
+const VIEWS: Record<string, ComponentType> = {
   workbench: Workbench,
+  tasks: TaskCenter,
   ontology: OntologyView,
   data: DataView,
   capability: CapabilityView,
@@ -35,7 +37,7 @@ const VIEWS: Record<string, () => ReactElement> = {
   metrics: MetricsView,
   smartui: SmartUIView,
   aiview: AIView,
-  operations: () => <Suspense fallback={<Loading/>}><OperationsView/></Suspense>,
+  operations: OperationsView,
   assistant: AssistantView,
   settings: SettingsView,
   security: SecurityView,
@@ -241,7 +243,7 @@ function Shell() {
                 <CaretRight/> <b>{params.type}</b>
                 <Btn size="sm" variant="subtle" onClick={() => go(nav)}>清除对象范围</Btn>
               </div>}
-              <View />
+              <Suspense fallback={<Loading/>}><View /></Suspense>
             </div>
           )}
         </main>
@@ -323,7 +325,7 @@ function SideNav({ collapsed, toggle, onNavigate }: {
 function TopBar({ onMenu, onSearch, navOpen }: {
   onMenu: () => void; onSearch: () => void; navOpen: boolean;
 }) {
-  const { nav, workspaces, wid, setWorkspace, online, version, llm, llmReady, toast } = usePlatform();
+  const { nav, workspaces, wid, setWorkspace, online, version, llm, llmReady, toast, setAiOpen } = usePlatform();
   const { run, running } = useAction(async () => {
     const h = await api.health();
     toast(
@@ -359,6 +361,9 @@ function TopBar({ onMenu, onSearch, navOpen }: {
         <MagnifyingGlass size={14} aria-hidden="true" />
         <span>搜索与命令</span>
         <kbd aria-hidden="true"><CommandIcon size={9} className="kbd-ico" /> K</kbd>
+      </button>
+      <button type="button" className="mobile-assistant" aria-label="问一问" onClick={() => setAiOpen(true)}>
+        <Sparkle size={16} aria-hidden="true"/>
       </button>
       <button type="button" className="brand-mini" onClick={() => void run()} disabled={running}
               title="点击重新检查服务连接">

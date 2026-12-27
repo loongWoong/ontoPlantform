@@ -56,6 +56,8 @@ def recover_deployment(ctx: ApplicationContext, workspace_id: str,
         "fingerprint": schema_fingerprint(intended.get("schema") or {}),
     }
     with ctx.transaction():
+        if deployment.get("workflow"):
+            ctx.save("deployment_task", {**active, "id": deployment["workflow"]["claim_id"]})
         ctx.repo.put("deployment", workspace_id, ring, active)
         EventLog(ctx).emit(
             "schema.recovered", workspace_id, "system", "deployment", ring,
@@ -86,6 +88,10 @@ def _restore(ctx: ApplicationContext, workspace_id: str, ring: str,
         restored = {**pending, "status": "failed", "last_error": reason,
                     "failed_at": ctx.clock()}
     with ctx.transaction():
+        if pending.get("workflow"):
+            ctx.save("deployment_task", {**pending, "id": pending["workflow"]["claim_id"],
+                                         "status": "failed", "last_error": reason})
+            restored.pop("workflow", None)
         ctx.repo.put("deployment", workspace_id, ring, restored)
         EventLog(ctx).emit(
             "deployment.failed", workspace_id, "system", "deployment", ring,

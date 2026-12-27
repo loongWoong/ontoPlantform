@@ -9,6 +9,7 @@ instead of a comment (plan-v2 1.2).
 
 from __future__ import annotations
 
+from copy import deepcopy
 import threading
 
 from ...errors import ConcurrencyConflictError
@@ -32,6 +33,8 @@ class InMemoryRepository:
         depth = getattr(self._local, "depth", 0)
         if depth == 0:
             self._lock.acquire()
+            # Documents are copied at every read and write boundary. Stored
+            # graphs are never mutated in place, so the index snapshot suffices.
             self._local.snapshot = (dict(self._data), dict(self._versions))
             self._local.depth = 1
         else:
@@ -58,14 +61,14 @@ class InMemoryRepository:
         with self._lock:
             key = (kind, workspace_id, entity_id)
             version = self._versions.get(key, 0) + 1
-            self._data[key] = dict(data)
+            self._data[key] = deepcopy(data)
             self._versions[key] = version
             return version
 
     def get(self, kind: str, workspace_id: str | None, entity_id: str) -> dict | None:
         with self._lock:
             data = self._data.get((kind, workspace_id, entity_id))
-            return dict(data) if data is not None else None
+            return deepcopy(data) if data is not None else None
 
     def get_versioned(
         self, kind: str, workspace_id: str | None, entity_id: str
@@ -75,7 +78,7 @@ class InMemoryRepository:
             data = self._data.get(key)
             if data is None:
                 return None
-            return dict(data), self._versions.get(key, 1)
+            return deepcopy(data), self._versions.get(key, 1)
 
     def put_if_version(
         self,
@@ -94,7 +97,7 @@ class InMemoryRepository:
                     f"(expected version {expected_version}, current {current})"
                 )
             version = current + 1
-            self._data[key] = dict(data)
+            self._data[key] = deepcopy(data)
             self._versions[key] = version
             return version
 
@@ -107,7 +110,7 @@ class InMemoryRepository:
     def list(self, kind: str, workspace_id: str | None = None) -> list[dict]:
         with self._lock:
             return [
-                dict(data)
+                deepcopy(data)
                 for (k, ws, _), data in self._data.items()
                 if k == kind and (workspace_id is None or ws == workspace_id)
             ]
@@ -151,7 +154,7 @@ class InMemoryAuditLog:
 
     def append(self, entry: dict) -> None:
         with self._lock:
-            self._entries.append(dict(entry))
+            self._entries.append(deepcopy(entry))
 
     def list(self, workspace_id: str | None = None, limit: int = 100,
              exclude_actions: list[str] | None = None) -> list[dict]:
@@ -162,4 +165,4 @@ class InMemoryAuditLog:
                 if (workspace_id is None or e.get("workspace_id") == workspace_id)
                 and e.get("action") not in excluded
             ]
-            return [dict(e) for e in entries[-limit:]]
+            return [deepcopy(e) for e in entries[-limit:]]

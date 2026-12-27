@@ -88,9 +88,10 @@ def test_no_half_installed_runtime(platform):
     assert "color" not in names
 
 
-def test_self_heal_detects_schema_fingerprint_mismatch(tmp_path):
+def test_self_heal_detects_schema_fingerprint_mismatch(tmp_path, request):
     db = str(tmp_path / "platform.db")
     platform = build_platform(PlatformConfig(store="sqlite", db_path=db))
+    request.addfinalizer(platform.close)
     wid = seed_workspace(platform)
     # the deployed Release is the runtime source of truth; tampering its
     # schema must be detected, not silently served
@@ -101,6 +102,7 @@ def test_self_heal_detects_schema_fingerprint_mismatch(tmp_path):
     platform.ctx.repo.put("release", wid, tampered["id"], tampered)
 
     restarted = build_platform(PlatformConfig(store="sqlite", db_path=db))
+    request.addfinalizer(restarted.close)
     restarted.ctx.gateway_for(wid)  # rebuilds from the deployed release
     mismatches = [e for e in restarted.events.list(
         wid, event_type="schema.fingerprint_mismatch")]

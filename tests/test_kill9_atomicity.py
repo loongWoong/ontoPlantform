@@ -34,7 +34,7 @@ print("COMMITTED", flush=True)
 '''
 
 
-def test_sigkill_mid_transaction_leaves_no_partial_commit(tmp_path):
+def test_sigkill_mid_transaction_leaves_no_partial_commit(tmp_path, request):
     root = Path(__file__).resolve().parents[1]
     db = tmp_path / "kill9.db"
     script = tmp_path / "writer.py"
@@ -54,6 +54,7 @@ def test_sigkill_mid_transaction_leaves_no_partial_commit(tmp_path):
             process.kill()
 
     repo = SqliteRepository(str(db))
+    request.addfinalizer(repo.close)
     assert repo.get("sentinel", "w", "s") == {"ok": True}
     assert repo.list("kill9", "w") == [], "killed transaction left partial rows"
     # the store is still writable afterwards

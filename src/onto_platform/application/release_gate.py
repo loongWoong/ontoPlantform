@@ -116,9 +116,9 @@ def _metric_value(raw: Any) -> tuple[Any, Any, Any, bool]:
                     or isinstance(numerator, bool) or isinstance(denominator, bool) \
                     or denominator <= 0:
                 return None, numerator, denominator, False
-            value = raw.get("value")
-            if value is None:
-                value = numerator / denominator
+            value = numerator / denominator
+            if raw.get("value") is not None and raw["value"] != value:
+                return None, numerator, denominator, False
             return value, numerator, denominator, True
         if "value" in raw:
             return raw["value"], None, None, True
@@ -185,6 +185,9 @@ class ReleaseGate:
                     and str(report.get("revision")) != str(manifest.get("revision")):
                 failures.append({"code": "sample_version_mismatch", "report_ref": ref,
                                  "message": "report revision differs from frozen manifest"})
+        if report.get("source") == "simulation" or report.get("release_eligible") is False:
+            unverified.append({"code": "simulation_only", "report_ref": ref,
+                               "message": "simulation cannot establish release readiness"})
         if report.get("status") not in (None, "passed"):
             failures.append({"code": "report_not_passed", "report_ref": ref,
                              "status": report.get("status"),

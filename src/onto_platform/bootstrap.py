@@ -71,6 +71,7 @@ from .application.channel_usecases import ChannelInvocation
 from .application.task_handoff import TaskHandoffService
 from .application.task_workflow import TaskWorkflowService
 from .application.task_templates import TaskTemplateLibrary
+from .application.task_guide import TaskGuide
 from .application.capability_recommendation import CapabilityRecommendationService
 from .application.model_router import ModelRouter
 from .application.source_discovery import SourceDiscovery
@@ -128,6 +129,7 @@ from .application.ontology_usecases import (
     AddVocabularyTerm,
     CreateOntology,
     DescribeRuntime,
+    OntologySnapshot,
     DiscardOntologyDraft,
     GetOntology,
     LintOntology,
@@ -350,6 +352,7 @@ class Platform:
     task_runs: "TaskWorkflowService | None" = None
     #: ten standard task templates and versioned plans (M03.4)
     task_templates: "TaskTemplateLibrary | None" = None
+    task_guide: "TaskGuide | None" = None
     #: contextual capability search and resumable form steps (M02.3)
     capability_search: "CapabilityRecommendationService | None" = None
     #: model registry and deterministic route/fallback (M02.4)
@@ -474,11 +477,13 @@ class Platform:
 
     def close(self) -> None:
         """Graceful shutdown: stop background work and release storage handles."""
-        self.stop_scheduler()
-        for component in (self.ctx.repo, self.ctx.audit):
-            closer = getattr(component, "close", None)
-            if callable(closer):
-                closer()
+        from contextlib import ExitStack
+        with ExitStack() as resources:
+            for component in (self.ctx.repo, self.ctx.audit, self.ctx.gateways):
+                closer = getattr(component, "close", None)
+                if callable(closer):
+                    resources.callback(closer)
+            self.stop_scheduler()
 
     def _workspaces(self) -> list[str]:
         return [w["id"] for w in self.ctx.repo.list("workspace", None)]
@@ -542,6 +547,7 @@ class OntologyUseCases:
         self.discard_draft = DiscardOntologyDraft(ctx)
         self.lint = LintOntology(ctx)
         self.impact = OntologyImpact(ctx)
+        self.snapshot = OntologySnapshot(ctx)
         self.describe_runtime = DescribeRuntime(ctx)
 
 
@@ -800,6 +806,7 @@ def build_platform(config: PlatformConfig | None = None) -> Platform:
     platform.task_workflow = TaskWorkflowService(ctx, platform)
     platform.task_runs = platform.task_workflow
     platform.task_templates = TaskTemplateLibrary(ctx, platform)
+    platform.task_guide = TaskGuide(ctx, platform)
     platform.capability_search = CapabilityRecommendationService(ctx, platform)
     platform.model = ModelRouter(ctx, platform)
     platform.models = platform.model

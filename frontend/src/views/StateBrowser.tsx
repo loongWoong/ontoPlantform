@@ -1,3 +1,4 @@
+import { TaskEntry } from "../tasks/TaskEntry";
 import { ObjectSets } from "./ObjectSets";
 import { ExternalPanel } from "./ExternalPanel";
 import { propertyPatch } from "../lib/modelDraft";
@@ -185,6 +186,7 @@ export function StateView() {
           {!external && query && <span>结果 <b>{results.loading ? "…" : results.data?.length ?? 0}</b></span>}
         </>}
         actions={<>
+          {!external && type && <TaskEntry choices={["query_objects","analyze_anomaly","create_rule"]} type={type}/>}
           {!!plans.length && <Btn variant="tint" onClick={() => setExternal(!external)}>
             {external ? "返回投影实例" : "查询外部对象"}
           </Btn>}

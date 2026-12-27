@@ -1,3 +1,4 @@
+import { TaskEntry } from "../tasks/TaskEntry";
 import { ModelStudio } from "./ModelStudio";
 import { TypeDesigner } from "./TypeDesigner";
 import { useEffect, useState } from "react";
@@ -204,7 +205,7 @@ export function OntologyView() {
       <>
         <PageHead kicker="Ontology" title="本体"
                   desc="本体回答：这个业务世界里有什么东西，它们之间是什么关系。先把语言对齐，再谈数据与动作。" />
-        <Card title="创建第一份本体" sub="名字用于内部标识，建议用英文；说明写给业务同事看。">
+        <Card title="创建第一份本体" aside={<TaskEntry choices={["create_ontology"]}/>} sub="名字用于内部标识，建议用英文；说明写给业务同事看。">
           <CreateOntologyForm onDone={load.reload} />
         </Card>
         <Card title="建模顺序" tone="sunken">
@@ -237,6 +238,7 @@ export function OntologyView() {
           <span>术语 <b>{termCount}</b></span>
         </>}
         actions={<>
+          {frozen && <TaskEntry choices={["publish_ontology","configure_mapping"]}/>}
           {!frozen && (
             <Btn variant="subtle" disabled={discarding} onClick={() => setEditMeta(true)}>
               <PencilSimple size={14} /> 编辑信息

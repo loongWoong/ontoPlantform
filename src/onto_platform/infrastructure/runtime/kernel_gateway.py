@@ -183,6 +183,15 @@ class KernelRuntimeGateway(RuntimeGateway):
     # schema publishing (Design Time -> Run Time)
     # ------------------------------------------------------------------
 
+    def close(self) -> None:
+        """Close the owned runtime store, including kernels without a public closer."""
+        with self._lock:
+            close = getattr(self._store, "close", None)
+            if callable(close):
+                close()
+            elif self._store_kind == "sqlite":
+                self._store._conn.close()
+
     @property
     def published(self) -> bool:
         return self._runtime is not None

@@ -1,3 +1,4 @@
+import { TaskEntry } from "../tasks/TaskEntry";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Copy, Lightning, PencilSimple, Play, Trash } from "@phosphor-icons/react";
 import {
@@ -200,6 +201,7 @@ export function CapabilityView() {
           <span>对象类型 <b>{new Set(caps.map(c => c.target_type)).size}</b></span>
         </>}
         actions={<>
+          <TaskEntry choices={["execute_action","diagnose_repair"]} type={params.type} objectRef={params.ref}/>
           <Btn variant="subtle" onClick={load.reload} busy={load.loading}>刷新</Btn>
           <Btn variant="subtle" onClick={() => go("state", params.ref?{ref:params.ref}:params.type?{type:params.type}:{})}>看对象实例 <ArrowRight size={14} /></Btn>
         </>}

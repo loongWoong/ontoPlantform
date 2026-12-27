@@ -1,0 +1,808 @@
+{
+  "schema": "onto.task-repetition/1",
+  "mode": "offline",
+  "created_at": "2026-12-27T11:50:59.046042+00:00",
+  "settings": {
+    "rounds": 3,
+    "templates": 10,
+    "temperature": 0,
+    "tokens_per_request": 48,
+    "timeout_seconds": 15,
+    "model_requests_per_case": 0,
+    "role": "template_selection_only",
+    "operators": "scripted",
+    "retries": 0,
+    "dataset_digest": "d9250fa0efdc562c3aa6d90067684321286f04d3a0d7847d61864d85f4e4e23d",
+    "fixture_digest": "ac1ec6e866942591aa023d67396f837810a27c518c10f4ce346e2189bd788b80"
+  },
+  "runtime": null,
+  "summary": {
+    "total": 30,
+    "passed": 30,
+    "first_pass": 10,
+    "model_replies": 0,
+    "model_status": {},
+    "raw_correct": null,
+    "tokens": 0,
+    "p95_ms": 60.6,
+    "checks": 93,
+    "operator_steps": 57,
+    "independent_approvals": 6
+  },
+  "cases": [
+    {
+      "round": 1,
+      "expected": "connect_data",
+      "intent": "请探查交易库的 vehicles 表结构",
+      "checks": 4,
+      "operator_steps": 1,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "connect_data"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "dataset",
+        "source"
+      ],
+      "proof": {
+        "columns": 3
+      },
+      "elapsed_ms": 34.8
+    },
+    {
+      "round": 1,
+      "expected": "create_ontology",
+      "intent": "搭建园区与设备的对象关系模型",
+      "checks": 3,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "create_ontology"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "name",
+        "objects",
+        "relations"
+      ],
+      "proof": {
+        "keyed_types": 2,
+        "relations": 1
+      },
+      "elapsed_ms": 26.8
+    },
+    {
+      "round": 1,
+      "expected": "configure_mapping",
+      "intent": "为车辆表配置字段映射并校验联合主键",
+      "checks": 2,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "configure_mapping"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [
+        "object_type"
+      ],
+      "fixture_fields": [
+        "asset",
+        "draft_ref",
+        "key_fields",
+        "mappings",
+        "source"
+      ],
+      "proof": {
+        "mappings": 4,
+        "key_fields": 2
+      },
+      "elapsed_ms": 32.1
+    },
+    {
+      "round": 1,
+      "expected": "publish_ontology",
+      "intent": "把当前的本体版本上线",
+      "checks": 4,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "publish_ontology"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "version"
+      ],
+      "proof": {
+        "active_release_matches": true,
+        "deployments": 1
+      },
+      "elapsed_ms": 35.5
+    },
+    {
+      "round": 1,
+      "expected": "query_objects",
+      "intent": "查询余额大于 10 的车辆，最多返回 20 条",
+      "checks": 5,
+      "operator_steps": 0,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "query_objects"
+      ],
+      "next_action": "validate",
+      "model_status": null,
+      "suggested_fields": [
+        "filters",
+        "limit",
+        "object_type"
+      ],
+      "fixture_fields": [],
+      "proof": {
+        "vehicles": {
+          "V001": 100,
+          "V002": 20
+        }
+      },
+      "elapsed_ms": 35.0
+    },
+    {
+      "round": 1,
+      "expected": "analyze_anomaly",
+      "intent": "请分析车辆命中余额预警的原因",
+      "checks": 4,
+      "operator_steps": 0,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "analyze_anomaly"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [
+        "object_type"
+      ],
+      "fixture_fields": [
+        "object_refs",
+        "rule_version"
+      ],
+      "proof": {
+        "rule_hits": 1,
+        "actions": 0
+      },
+      "elapsed_ms": 28.8
+    },
+    {
+      "round": 1,
+      "expected": "build_dashboard",
+      "intent": "将保存的车辆清单做成运营看板",
+      "checks": 2,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "build_dashboard"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "query_refs",
+        "title"
+      ],
+      "proof": {
+        "vehicles": {
+          "V001": 100,
+          "V002": 20
+        }
+      },
+      "elapsed_ms": 34.3
+    },
+    {
+      "round": 1,
+      "expected": "create_rule",
+      "intent": "为车辆创建规则，余额高于十元就提醒",
+      "checks": 2,
+      "operator_steps": 3,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "create_rule"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [
+        "condition",
+        "object_type"
+      ],
+      "fixture_fields": [
+        "name",
+        "object_refs"
+      ],
+      "proof": {
+        "rule_hits": 1,
+        "actions": 0
+      },
+      "elapsed_ms": 32.3
+    },
+    {
+      "round": 1,
+      "expected": "execute_action",
+      "intent": "为账户 A1 发起一笔扣费申请",
+      "checks": 2,
+      "operator_steps": 4,
+      "independent_approvals": 1,
+      "passed": true,
+      "candidates": [
+        "execute_action"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "args",
+        "capability_id",
+        "target"
+      ],
+      "proof": {
+        "balance": 900,
+        "actions": 1
+      },
+      "elapsed_ms": 55.4
+    },
+    {
+      "round": 1,
+      "expected": "diagnose_repair",
+      "intent": "请排查并修复账户余额异常",
+      "checks": 3,
+      "operator_steps": 3,
+      "independent_approvals": 1,
+      "passed": true,
+      "candidates": [
+        "diagnose_repair"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "action_ref",
+        "args",
+        "object_ref",
+        "rule_version",
+        "symptom"
+      ],
+      "proof": {
+        "balance": 900,
+        "actions": 1
+      },
+      "elapsed_ms": 60.6
+    },
+    {
+      "round": 2,
+      "expected": "connect_data",
+      "intent": "请探查交易库的 vehicles 表结构",
+      "checks": 4,
+      "operator_steps": 1,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "connect_data"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "dataset",
+        "source"
+      ],
+      "proof": {
+        "columns": 3
+      },
+      "elapsed_ms": 27.5
+    },
+    {
+      "round": 2,
+      "expected": "create_ontology",
+      "intent": "搭建园区与设备的对象关系模型",
+      "checks": 3,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "create_ontology"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "name",
+        "objects",
+        "relations"
+      ],
+      "proof": {
+        "keyed_types": 2,
+        "relations": 1
+      },
+      "elapsed_ms": 31.8
+    },
+    {
+      "round": 2,
+      "expected": "configure_mapping",
+      "intent": "为车辆表配置字段映射并校验联合主键",
+      "checks": 2,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "configure_mapping"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [
+        "object_type"
+      ],
+      "fixture_fields": [
+        "asset",
+        "draft_ref",
+        "key_fields",
+        "mappings",
+        "source"
+      ],
+      "proof": {
+        "mappings": 4,
+        "key_fields": 2
+      },
+      "elapsed_ms": 32.6
+    },
+    {
+      "round": 2,
+      "expected": "publish_ontology",
+      "intent": "把当前的本体版本上线",
+      "checks": 4,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "publish_ontology"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "version"
+      ],
+      "proof": {
+        "active_release_matches": true,
+        "deployments": 1
+      },
+      "elapsed_ms": 37.4
+    },
+    {
+      "round": 2,
+      "expected": "query_objects",
+      "intent": "查询余额大于 10 的车辆，最多返回 20 条",
+      "checks": 5,
+      "operator_steps": 0,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "query_objects"
+      ],
+      "next_action": "validate",
+      "model_status": null,
+      "suggested_fields": [
+        "filters",
+        "limit",
+        "object_type"
+      ],
+      "fixture_fields": [],
+      "proof": {
+        "vehicles": {
+          "V001": 100,
+          "V002": 20
+        }
+      },
+      "elapsed_ms": 32.1
+    },
+    {
+      "round": 2,
+      "expected": "analyze_anomaly",
+      "intent": "请分析车辆命中余额预警的原因",
+      "checks": 4,
+      "operator_steps": 0,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "analyze_anomaly"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [
+        "object_type"
+      ],
+      "fixture_fields": [
+        "object_refs",
+        "rule_version"
+      ],
+      "proof": {
+        "rule_hits": 1,
+        "actions": 0
+      },
+      "elapsed_ms": 27.7
+    },
+    {
+      "round": 2,
+      "expected": "build_dashboard",
+      "intent": "将保存的车辆清单做成运营看板",
+      "checks": 2,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "build_dashboard"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "query_refs",
+        "title"
+      ],
+      "proof": {
+        "vehicles": {
+          "V001": 100,
+          "V002": 20
+        }
+      },
+      "elapsed_ms": 34.0
+    },
+    {
+      "round": 2,
+      "expected": "create_rule",
+      "intent": "为车辆创建规则，余额高于十元就提醒",
+      "checks": 2,
+      "operator_steps": 3,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "create_rule"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [
+        "condition",
+        "object_type"
+      ],
+      "fixture_fields": [
+        "name",
+        "object_refs"
+      ],
+      "proof": {
+        "rule_hits": 1,
+        "actions": 0
+      },
+      "elapsed_ms": 31.1
+    },
+    {
+      "round": 2,
+      "expected": "execute_action",
+      "intent": "为账户 A1 发起一笔扣费申请",
+      "checks": 2,
+      "operator_steps": 4,
+      "independent_approvals": 1,
+      "passed": true,
+      "candidates": [
+        "execute_action"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "args",
+        "capability_id",
+        "target"
+      ],
+      "proof": {
+        "balance": 900,
+        "actions": 1
+      },
+      "elapsed_ms": 57.2
+    },
+    {
+      "round": 2,
+      "expected": "diagnose_repair",
+      "intent": "请排查并修复账户余额异常",
+      "checks": 3,
+      "operator_steps": 3,
+      "independent_approvals": 1,
+      "passed": true,
+      "candidates": [
+        "diagnose_repair"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "action_ref",
+        "args",
+        "object_ref",
+        "rule_version",
+        "symptom"
+      ],
+      "proof": {
+        "balance": 900,
+        "actions": 1
+      },
+      "elapsed_ms": 61.2
+    },
+    {
+      "round": 3,
+      "expected": "connect_data",
+      "intent": "请探查交易库的 vehicles 表结构",
+      "checks": 4,
+      "operator_steps": 1,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "connect_data"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "dataset",
+        "source"
+      ],
+      "proof": {
+        "columns": 3
+      },
+      "elapsed_ms": 28.1
+    },
+    {
+      "round": 3,
+      "expected": "create_ontology",
+      "intent": "搭建园区与设备的对象关系模型",
+      "checks": 3,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "create_ontology"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "name",
+        "objects",
+        "relations"
+      ],
+      "proof": {
+        "keyed_types": 2,
+        "relations": 1
+      },
+      "elapsed_ms": 26.2
+    },
+    {
+      "round": 3,
+      "expected": "configure_mapping",
+      "intent": "为车辆表配置字段映射并校验联合主键",
+      "checks": 2,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "configure_mapping"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [
+        "object_type"
+      ],
+      "fixture_fields": [
+        "asset",
+        "draft_ref",
+        "key_fields",
+        "mappings",
+        "source"
+      ],
+      "proof": {
+        "mappings": 4,
+        "key_fields": 2
+      },
+      "elapsed_ms": 31.9
+    },
+    {
+      "round": 3,
+      "expected": "publish_ontology",
+      "intent": "把当前的本体版本上线",
+      "checks": 4,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "publish_ontology"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "version"
+      ],
+      "proof": {
+        "active_release_matches": true,
+        "deployments": 1
+      },
+      "elapsed_ms": 35.2
+    },
+    {
+      "round": 3,
+      "expected": "query_objects",
+      "intent": "查询余额大于 10 的车辆，最多返回 20 条",
+      "checks": 5,
+      "operator_steps": 0,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "query_objects"
+      ],
+      "next_action": "validate",
+      "model_status": null,
+      "suggested_fields": [
+        "filters",
+        "limit",
+        "object_type"
+      ],
+      "fixture_fields": [],
+      "proof": {
+        "vehicles": {
+          "V001": 100,
+          "V002": 20
+        }
+      },
+      "elapsed_ms": 30.1
+    },
+    {
+      "round": 3,
+      "expected": "analyze_anomaly",
+      "intent": "请分析车辆命中余额预警的原因",
+      "checks": 4,
+      "operator_steps": 0,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "analyze_anomaly"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [
+        "object_type"
+      ],
+      "fixture_fields": [
+        "object_refs",
+        "rule_version"
+      ],
+      "proof": {
+        "rule_hits": 1,
+        "actions": 0
+      },
+      "elapsed_ms": 31.0
+    },
+    {
+      "round": 3,
+      "expected": "build_dashboard",
+      "intent": "将保存的车辆清单做成运营看板",
+      "checks": 2,
+      "operator_steps": 2,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "build_dashboard"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "query_refs",
+        "title"
+      ],
+      "proof": {
+        "vehicles": {
+          "V001": 100,
+          "V002": 20
+        }
+      },
+      "elapsed_ms": 34.8
+    },
+    {
+      "round": 3,
+      "expected": "create_rule",
+      "intent": "为车辆创建规则，余额高于十元就提醒",
+      "checks": 2,
+      "operator_steps": 3,
+      "independent_approvals": 0,
+      "passed": true,
+      "candidates": [
+        "create_rule"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [
+        "condition",
+        "object_type"
+      ],
+      "fixture_fields": [
+        "name",
+        "object_refs"
+      ],
+      "proof": {
+        "rule_hits": 1,
+        "actions": 0
+      },
+      "elapsed_ms": 31.6
+    },
+    {
+      "round": 3,
+      "expected": "execute_action",
+      "intent": "为账户 A1 发起一笔扣费申请",
+      "checks": 2,
+      "operator_steps": 4,
+      "independent_approvals": 1,
+      "passed": true,
+      "candidates": [
+        "execute_action"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "args",
+        "capability_id",
+        "target"
+      ],
+      "proof": {
+        "balance": 900,
+        "actions": 1
+      },
+      "elapsed_ms": 54.2
+    },
+    {
+      "round": 3,
+      "expected": "diagnose_repair",
+      "intent": "请排查并修复账户余额异常",
+      "checks": 3,
+      "operator_steps": 3,
+      "independent_approvals": 1,
+      "passed": true,
+      "candidates": [
+        "diagnose_repair"
+      ],
+      "next_action": "complete_inputs",
+      "model_status": null,
+      "suggested_fields": [],
+      "fixture_fields": [
+        "action_ref",
+        "args",
+        "object_ref",
+        "rule_version",
+        "symptom"
+      ],
+      "proof": {
+        "balance": 900,
+        "actions": 1
+      },
+      "elapsed_ms": 60.4
+    }
+  ]
+}

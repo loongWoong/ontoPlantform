@@ -118,6 +118,8 @@ def test_python_sdk_cross_process_http_flow_and_grant_revocation(platform, works
 
     owner.revoke_handoff(wid, grant_ref)
     with pytest.raises(OntoAccessDeniedError):
+        list(delegate.iter_context_evidence(wid, resumed["context_ref"], limit=1))
+    with pytest.raises(OntoAccessDeniedError):
         same_task.progress(grant_ref)
     with pytest.raises(OntoNotFoundError):
         delegate.task(wid, "missing-task").progress()

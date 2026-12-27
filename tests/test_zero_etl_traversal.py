@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 
 import pytest
@@ -32,7 +33,7 @@ def test_cross_source_route_expands_and_reports_no_unresolved(platform, tmp_path
 
 def test_missing_join_target_is_reported_without_dropping_root_objects(platform, tmp_path):
     wid, aid, _spec, _plan = _route(platform, tmp_path)
-    with sqlite3.connect(tmp_path / "passes.db") as db:
+    with closing(sqlite3.connect(tmp_path / "passes.db")) as db, db:
         db.execute("UPDATE passes SET entry_gantry='G-MISSING' WHERE pid='P001'")
     result = platform.applications.run_query(wid, aid, "admin", "route", PARAMS)
     assert [obj["id"] for obj in result["objects"]] == ["P001", "P006"]

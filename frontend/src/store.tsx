@@ -120,6 +120,10 @@ interface Ctx {
   setAiOpen: (v: boolean) => void;
   aiContext: string;
   setAiContext: (v: string) => void;
+  taskIntent: string;
+  taskRevision: number;
+  refreshTask: () => void;
+  setTaskIntent: (v: string) => void;
 
   nav: string;
   go: (tab: string, params?: Record<string, string>) => void;
@@ -177,6 +181,9 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiContext, setAiContext] = useState("");
+  const [taskRevision, setTaskRevision] = useState(0);
+  const refreshTask = useCallback(() => setTaskRevision(n => n+1),[]);
+  const [taskIntent, setTaskIntent] = useState("");
   const [route, setRoute] = useState(readHash);
   const [objectTypes, setObjectTypes] = useState<string[]>([]);
   const [relationTypes, setRelationTypes] = useState<string[]>([]);
@@ -205,6 +212,7 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
 
   const setToken = useCallback((next: string) => {
     setApiToken(next.trim());
+    setTaskIntent("");
     setTokenState(next.trim());
     void ping();
   }, [ping]);
@@ -230,22 +238,15 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
   const refreshRuntime = useCallback(async () => {
     const epoch = ++runtimeEpoch.current;
     if (!wid) { setObjectTypes([]); setRelationTypes([]); setCompleteness(null); return; }
-    let rels: string[] = [];
     try {
-      const rt = await api.runtime(wid);
-      if (epoch !== runtimeEpoch.current) return;
-      setObjectTypes((rt.objects || []).map(o => o.name));
-      rels = Array.from(new Set((rt.relations || []).map(r => r.name)));
-      setRelationTypes(rels);
-    } catch { if (epoch !== runtimeEpoch.current) return; setObjectTypes([]); setRelationTypes([]); }
-    // 完成度在前端算：本体 + 能力 + 应用三个真实计数，绝不显示假数字
-    try {
-      const [onto, caps, apps] = await Promise.all([
-        api.ontology(wid).catch(() => null),
+      const [{ontology:onto,runtime:rt,runtime_status}, caps, apps] = await Promise.all([
+        api.ontologySnapshot(wid),
         api.capabilities(wid).catch(() => [] as Capability[]),
         api.applications(wid).catch(() => [] as Application[]),
       ]);
       if (epoch !== runtimeEpoch.current) return;
+      setObjectTypes((rt?.objects || []).map(o => o.name));
+      setRelationTypes(Array.from(new Set((rt?.relations || []).map(r => r.name))));
       const capList = caps || [];
       const appList = apps || [];
       const objectTypes = Object.keys(onto?.objects || {}).length;
@@ -253,7 +254,8 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
       const publishedCaps = capList.filter(c => c.lifecycle === "published").length;
       const publishedApps = appList.filter(a => a.lifecycle === "published").length;
       const suggestions: string[] = [];
-      if (!objectTypes) suggestions.push("先到「本体」定义第一个对象类型");
+      if (runtime_status === "unavailable") suggestions.push("运行时不可用，请在「运行」中核对部署状态");
+      else if (!objectTypes) suggestions.push("先到「本体」定义第一个对象类型");
       else if (!relationCount) suggestions.push("对象之间还没有关系，去「本体」补一条关系");
       else if (!publishedCaps) suggestions.push("去「能力」发布第一个业务动作");
       else if (!publishedApps) suggestions.push("去「应用」把视图和查询挂上，业务人员才有入口");
@@ -264,8 +266,11 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
         applications: appList.length, published_applications: publishedApps,
         suggestions,
       });
-    } catch { if (epoch === runtimeEpoch.current) setCompleteness(null); }
-  }, [wid]);
+    } catch {
+      if (epoch !== runtimeEpoch.current) return;
+      setObjectTypes([]); setRelationTypes([]); setCompleteness(null);
+    }
+  }, [wid, token]);
 
   useEffect(() => {
     // 迁移旧版本误存的 api_key：读取时已经剥掉，这里把落盘内容也清理一次。
@@ -316,6 +321,7 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     setConfirmState(null);
     setAiOpen(false);
     setAiContext("");
+    setTaskIntent("");
     void refreshRuntime();
   }, [refreshRuntime]);
 
@@ -358,11 +364,11 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
     reloadWorkspaces,
     online, version, authMode, token, setToken, llmReady, llm, setLlm,
     toast, confirm,
-    aiOpen, setAiOpen, aiContext, setAiContext,
+    aiOpen, setAiOpen, aiContext, setAiContext, taskIntent, setTaskIntent, taskRevision, refreshTask,
     nav: route.nav, params: route.params, go,
     objectTypes, relationTypes, completeness, refreshRuntime,
   }), [wid, workspaces, setWorkspace, clearWorkspace, reloadWorkspaces, online, version, authMode, token, setToken,
-       llmReady, llm, setLlm, toast, confirm, aiOpen, aiContext, go, route,
+       llmReady, llm, setLlm, toast, confirm, aiOpen, aiContext, taskIntent, taskRevision, refreshTask, go, route,
        objectTypes, relationTypes, completeness, refreshRuntime]);
 
   return (

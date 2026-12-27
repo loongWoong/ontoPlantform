@@ -1056,6 +1056,55 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
+        def _get_task_guide(self, wid: str, rest: list[str], query: dict, user: str) -> None:
+            guide = platform.task_guide
+            page = {"offset": self._query_int(query, "offset", 0),
+                    "limit": self._query_int(query, "limit", 50)}
+            if rest == ["catalog"]:
+                data = guide.get_catalog(wid, user)
+            elif rest == ["practice"]:
+                data = guide.get_practice(wid, user)
+            elif rest == ["options"]:
+                data = guide.get_options(wid, user, query.get("resource", ""),
+                                         query.get("parent", ""), query.get("search", ""), **page)
+            elif rest == ["tasks"]:
+                data = guide.list_tasks(wid, user, query.get("status", ""), **page)
+            elif rest == ["grants"]:
+                data = guide.list_grants(wid, user, query.get("task_id", ""),
+                                         direction=query.get("direction", "all"), **page)
+            elif rest == ["reviews"]:
+                data = guide.list_reviews(wid, user, **page)
+            elif len(rest) == 2 and rest[0] == "reviews":
+                data = guide.get_review(wid, user, rest[1])
+            elif len(rest) == 2 and rest[0] == "results":
+                data = guide.get_result(wid, user, rest[1])
+            else:
+                raise ValidationError("unknown task-guide route")
+            return self._send(200, data)
+
+        def _post_task_guide(self, wid: str, rest: list[str], body: dict, user: str) -> None:
+            guide = platform.task_guide
+            if rest == ["recommend"]:
+                return self._send(200, guide.recommend(wid, user, body.get("intent", ""), body.get("model", False)))
+            if rest == ["validate"]:
+                return self._send(200, guide.validate(wid, user, body.get("template_id"), body.get("inputs")))
+            if rest == ["practice", "start"]:
+                return self._send(200, guide.start_practice(wid, user, body.get("previous_attempts")))
+            if rest == ["practice", "record"]:
+                return self._send(200, guide.record_practice(wid, user, body.get("practice_id"),
+                                  body.get("practice_version"), body.get("event"), body.get("value")))
+            if rest == ["save-query"]:
+                return self._send(200, guide.save_query(wid, user, body.get("task_id"), body.get("checkpoint_version")))
+            if rest == ["revise"]:
+                return self._send(200, guide.revise(
+                    wid, user, body.get("task_id"), body.get("checkpoint_version"), body.get("inputs"),
+                    body.get("preview_digest"), body.get("replacement_id")))
+            if rest == ["begin"]:
+                return self._send(200, guide.begin(
+                    wid, user, body.get("template_id"), body.get("inputs"),
+                    body.get("preview_digest"), body.get("task_id")))
+            raise ValidationError("unknown task-guide route")
+
         def _get_task(self, wid: str, rest: list[str], query: dict,
                       user: str) -> None:
             service = platform.tasks
@@ -1276,6 +1325,8 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, platform.policy.effective(
                     wid, user, str(query.get("subject_ref")
                                    or query.get("subject") or user)))
+            if rest[:1] == ["task-guide"]:
+                return self._get_task_guide(wid, rest[1:], query, user)
             if rest[:1] == ["task"]:
                 return self._get_task(wid, rest[1:], query, user)
             if rest[:1] == ["task-run"]:
@@ -1336,6 +1387,8 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, platform.mapping.get(wid, user, rest[2]))
             if rest == ["ontology"]:
                 return self._send(200, platform.ontologies.get(wid, actor=user))
+            if rest == ["ontology", "snapshot"]:
+                return self._send(200, platform.ontologies.snapshot(wid, actor=user))
             if rest == ["ontology", "impact"]:
                 return self._send(200, platform.ontologies.impact(wid, user))
             if rest[:2] == ["ontology", "workflow"]:
@@ -2202,6 +2255,10 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     wid, user, str(body.get("grant_ref") or "")))
             if len(rest) == 3 and rest[0] == "grant" and rest[2] == "revoke":
                 return self._send(200, service.revoke(wid, user, rest[1]))
+            if len(rest) == 2 and rest[1] == "checks":
+                return self._send(200, service.run_checks(
+                    wid, user, rest[0], body.get("checkpoint_version"),
+                    body.get("grant_ref"), body.get("limit", 10)))
             if len(rest) == 2 and rest[1] == "input":
                 return self._send(200, service.submit_input(
                     wid, user, rest[0], body.get("grant_ref"), body.get("patch") or {}))
@@ -2222,6 +2279,9 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._send(200, service.resume(
                     wid, user, rest[0], body.get("checkpoint_version"),
                     body.get("patch") or {}))
+            if len(rest) == 2 and rest[1] == "reconcile":
+                return self._send(200, service.reconcile(
+                    wid, user, rest[0], body.get("checkpoint_version")))
             if len(rest) == 2 and rest[1] == "cancel":
                 return self._send(200, service.cancel(
                     wid, user, rest[0], body.get("checkpoint_version")))
@@ -2547,6 +2607,8 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                 return self._post_gate(wid, rest[1:], body, user)
             if rest[:1] == ["channel"]:
                 return self._post_channel(wid, rest[1:], body, user)
+            if rest[:1] == ["task-guide"]:
+                return self._post_task_guide(wid, rest[1:], body, user)
             if rest[:1] == ["task"]:
                 return self._post_task(wid, rest[1:], body, user)
             if rest[:1] == ["task-run"]:
@@ -2665,7 +2727,7 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if rest == ["mapping", "validate"]:
                 return self._send(200, platform.mapping.validate(
                     wid, user, str(body.get("draft_ref") or ""),
-                    str(body.get("snapshot_ref") or ""), body.get("key_fields")))
+                    str(body.get("snapshot_ref") or ""), body.get("key_fields"), full=body.get("full", False)))
             if rest == ["mapping", "handoff"]:
                 return self._send(200, platform.mapping.handoff(
                     wid, user, str(body.get("task_id") or ""),
@@ -2693,7 +2755,7 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if rest == ["release", "approve"]:
                 return self._send(200, platform.release.approve(
                     wid, user, str(body.get("approval_ref") or ""),
-                    bool(body.get("approved", True)), str(body.get("comment") or "")))
+                    body.get("approved"), str(body.get("comment") or "")))
             if rest == ["release", "apply"]:
                 return self._send(200, platform.release.apply(
                     wid, user, str(body.get("candidate_ref") or ""),
@@ -3225,7 +3287,7 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if rest == ["app", "approve-publish"]:
                 return self._send(200, platform.app.approve_publish(
                     wid, user, str(body.get("approval_ref") or ""),
-                    bool(body.get("approved", True)), str(body.get("comment") or "")))
+                    body.get("approved"), str(body.get("comment") or "")))
             if rest == ["app", "publish"]:
                 return self._send(200, platform.app.publish(
                     wid, user, str(body.get("bundle_ref") or ""),
@@ -3320,9 +3382,9 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
                     handler_key=str(body.get("handler_key") or ""),
                     capability_id=body.get("capability_id"),
                     function=body.get("function"),
-                    requires_approval=bool(body.get("requires_approval", True)),
-                    queryable=bool(body.get("queryable", False)),
-                    idempotent=bool(body.get("idempotent", True)),
+                    requires_approval=body.get("requires_approval", True),
+                    queryable=body.get("queryable", False),
+                    idempotent=body.get("idempotent", True),
                     compensation=body.get("compensation"),
                     affected_fields=body.get("affected_fields"),
                     rule_ids=body.get("rule_ids"),
@@ -3340,7 +3402,7 @@ def build_handler(platform: Platform) -> type[BaseHTTPRequestHandler]:
             if rest == ["action", "approve"]:
                 return self._send(200, platform.action.approve(
                     wid, user, str(body.get("approval_ref") or ""),
-                    bool(body.get("approved", True)), str(body.get("comment") or "")))
+                    body.get("approved"), str(body.get("comment") or "")))
             if rest == ["action", "execute"]:
                 return self._send(200, platform.action.execute(
                     wid, user, str(body.get("action_ref") or ""),
@@ -3671,13 +3733,18 @@ def _provider_from(body: dict, allow_openai: bool = False):
     return None
 
 
+class PlatformHTTPServer(ThreadingHTTPServer):
+    """Allow the console's parallel initial reads to queue while workers start."""
+    request_queue_size = 128
+
+
 def serve(platform: Platform, host: str = "127.0.0.1", port: int = 8100) -> None:
     if host not in ("127.0.0.1", "localhost", "::1") \
             and not os.environ.get("ONTO_API_TOKEN"):
         raise ValidationError(
             "refusing non-loopback bind without ONTO_API_TOKEN: local "
             "single-user mode is loopback-only")
-    server = ThreadingHTTPServer((host, port), build_handler(platform))
+    server = PlatformHTTPServer((host, port), build_handler(platform))
     platform.start_scheduler()
     console = "React (web/dist)" if (DIST_DIR / "index.html").is_file() else "legacy (web/index.html)"
     if not (DIST_DIR / "index.html").is_file():

@@ -91,18 +91,14 @@ def _norm_rules(raw: dict) -> dict:
             "time_fields": [str(x) for x in (raw.get("time_fields") or [])]}
 
 
-def _full_scope(asset: dict) -> tuple[bool, int, int]:
+def _full_scope(asset: dict) -> tuple[bool, int, int | None]:
     sample = asset.get("sample") or []
     total = asset.get("total_count", asset.get("row_count"))
-    try:
-        total_int = int(total) if total is not None else None
-    except (TypeError, ValueError):
-        total_int = None
-    truncated = bool(asset.get("truncated")) or asset.get("read_status") != "readable"
-    if total_int is not None and len(sample) < total_int:
-        truncated = True
-    full = not truncated and (total_int is None or len(sample) == total_int)
-    return full, len(sample), (total_int if total_int is not None else len(sample))
+    if type(total) is not int or total < 0 or asset.get("total_verified") is not True:
+        total = None
+    full = (not asset.get("truncated") and asset.get("read_status") == "readable"
+            and bool(sample) and total == len(sample))
+    return full, len(sample), total
 
 
 class DataProfile:
@@ -249,7 +245,9 @@ class DataProfile:
         key_checks: dict[str, dict] = {}
         key_candidates: dict[str, list[dict]] = {}
         sample_rows = total_rows = columns_checked = 0
-        all_full = bool(assets)
+        known_total = bool(assets) and not any(snapshot.get(k) for k in (
+            "denied_count", "timeout_count", "read_failed_count"))
+        all_full = known_total
         for asset in assets:
             name = str(asset.get("name") or "")
             sample = asset.get("sample") or []
@@ -258,7 +256,8 @@ class DataProfile:
             full, sample_n, total_n = _full_scope(asset)
             all_full = all_full and full
             sample_rows += sample_n
-            total_rows += total_n
+            known_total = known_total and total_n is not None
+            total_rows += total_n or 0
             columns_checked += len(column_names)
             null_counts = {col: sum(1 for row in sample if row.get(col) in (None, ""))
                            for col in column_names}
@@ -391,10 +390,10 @@ class DataProfile:
         coverage = {
             "assets": [str(asset.get("name")) for asset in assets],
             "assets_checked": len(assets), "columns_checked": columns_checked,
-            "sample_rows": sample_rows, "total_rows": total_rows,
+            "sample_rows": sample_rows, "total_rows": total_rows if known_total else None,
             "full_scope": all_full, "scope": "full" if all_full else "sample",
             "confirmation": "confirmed" if all_full else "pending_full_check",
-            "percent": 100.0 if assets else 0.0,
+            "percent": round(100 * sample_rows / total_rows, 2) if known_total and total_rows else None,
         }
         report_id = "profile_report_" + _digest({
             "snapshot_ref": snapshot_ref, "key_fields": fields,

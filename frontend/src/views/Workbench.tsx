@@ -1,3 +1,6 @@
+import { StartPractice } from "../tasks/Practice";
+import { Launcher } from "../tasks/Launcher";
+import { QueryTask } from "../components/QueryTask";
 import { ObjectWorkspace } from "./ObjectWorkspace";
 import { useMemo, useState } from "react";
 import { ArrowRight, ArrowClockwise, Plus } from "@phosphor-icons/react";
@@ -47,7 +50,7 @@ interface NextStep {
 
 /** 工作台：五步主流程 + 真实计数 + 下一步直达，不展示任何假数据。 */
 export function Workbench() {
-  const { wid, workspaceName, go, toast, reloadWorkspaces, setWorkspace, online, refreshRuntime,
+  const { wid, token, workspaceName, go, toast, reloadWorkspaces, setWorkspace, online, refreshRuntime,
     objectTypes: runtimeObjectTypes } = usePlatform();
   const [name, setName] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -75,10 +78,9 @@ export function Workbench() {
         return fallback;
       }
     };
-    const [ont, rt, sources, projections, caps, apps, audit, events, metrics, slo, releases, catalog] =
+    const [snapshot, sources, projections, caps, apps, audit, events, metrics, slo, releases, catalog] =
       await Promise.all([
-        safely("本体", api.ontology(wid), null),
-        safely("运行时", api.runtime(wid), null),
+        safely("空间状态", api.ontologySnapshot(wid), null),
         safely("数据源", api.datasources(wid), []),
         safely("投影", api.projections(wid), []),
         safely("能力", api.capabilities(wid), []),
@@ -91,6 +93,8 @@ export function Workbench() {
         safely("对象目录", api.queryCatalog(wid), null),
       ]);
     const todos = await safely("业务待办", api.todos(wid, "open"), [] as Todo[]);
+    const {ontology:ont, runtime:rt} = snapshot ?? {ontology:null, runtime:null};
+    if (snapshot?.runtime_status === "unavailable") partialErrors.push("运行时不可用，请核对部署状态");
     const runtimeObjects = rt ? (rt.objects || []) : [];
     const instances = metrics?.indicators.objects_total ?? null;
     return {
@@ -214,14 +218,18 @@ export function Workbench() {
       )}
 
       {wid && (
-        <Card title="常用入口" sub="四条主路径随时可达；入口只做导航，不伪造完成状态。"
+        <Card title="常用入口" sub="输入业务目标，先核对计划，再逐步执行。"
               aside={<Tag kind="plain">工作空间 {workspaceName}</Tag>}>
+          <Launcher key={wid}/>
           <div className="btn-row flat" data-home-actions>
             <Btn variant="subtle" onClick={() => go("data")}>接入数据</Btn>
             <Btn variant="subtle" onClick={() => go("ontology")}>创建本体</Btn>
             <Btn variant="subtle" onClick={() => go("state")}>探索数据</Btn>
+            {runtimeObjectTypes.length > 0 && <Btn variant="subtle" onClick={() => go("tasks",{template:"query_objects"})}>分步查询</Btn>}
             <Btn variant="subtle" onClick={() => go("application")}>构建应用</Btn>
           </div>
+          <StartPractice key={JSON.stringify([wid,token])} wid={wid} types={runtimeObjectTypes}/>
+          <QueryTask key={wid}/>
         </Card>
       )}
 

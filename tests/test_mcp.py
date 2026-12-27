@@ -334,7 +334,7 @@ def test_agent_run_with_configured_model(write_server, platform):
     assert payload["data"]["tool_calls"]
 
 
-def test_stdio_entrypoint_completes_a_real_mcp_handshake(tmp_path):
+def test_stdio_entrypoint_completes_a_real_mcp_handshake(tmp_path, request):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
@@ -343,6 +343,7 @@ def test_stdio_entrypoint_completes_a_real_mcp_handshake(tmp_path):
 
     db = str(tmp_path / "platform.db")
     platform = build_platform(PlatformConfig(store="sqlite", db_path=db))
+    request.addfinalizer(platform.close)
     wid = seed_workspace(platform)
 
     async def scenario():

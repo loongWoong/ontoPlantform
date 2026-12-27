@@ -794,6 +794,7 @@ class ReadPlans:
                         entry["targets"].append(target)
                     pending.extend(join.get("joins", {}).values())
                 entry["allow_agent"] = spec.get("allow_agent", False)
+                entry["aggregate"] = spec.get("aggregate") is not None
                 entry["window_days"] = window.get("days")
             entries.append(entry)
         return dict(plans=entries, objects=objects, relations=schema.get("relations", {}),

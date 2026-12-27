@@ -101,7 +101,7 @@ def test_changed_upstream_input_supersedes_plan_and_invalidates_approvals(platfo
     context_ref = platform.context.resolve(
         workspace_id, "admin", "plan-task", ["TollStation/ST001"])["context_ref"]
     first = library.plan(workspace_id, "admin", "publish_ontology",
-                         {"version": "v1"}, context_ref)
+                         {"version": platform.releases.cut(workspace_id, "admin")["id"]}, context_ref)
     task = library.instantiate(workspace_id, "admin", first["plan_ref"], "plan-task")
     version = task["checkpoint_version"]
     # validate_ontology, review_diff, explain_diff

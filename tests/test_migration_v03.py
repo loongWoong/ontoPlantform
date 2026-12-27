@@ -11,9 +11,10 @@ from onto_platform.bootstrap import PlatformConfig, build_platform
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_migration_dry_run_then_apply(tmp_path):
+def test_migration_dry_run_then_apply(tmp_path, request):
     db = tmp_path / "platform.db"
     platform = build_platform(PlatformConfig(store="sqlite", db_path=str(db)))
+    request.addfinalizer(platform.close)
     wid = platform.workspaces.create("迁移", actor="admin")["id"]
     platform.ctx.repo.put("execution", wid, "key_crashed", {
         "id": "key_crashed", "workspace_id": wid, "status": "running",

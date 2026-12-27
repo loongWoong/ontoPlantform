@@ -76,7 +76,7 @@ def test_version_monotonic():
     assert repo.get_versioned("ontology", "w", "o")[1] == 4
 
 
-def test_sqlite_migrates_documents_table_without_version(tmp_path):
+def test_sqlite_migrates_documents_table_without_version(tmp_path, request):
     path = str(tmp_path / "legacy.db")
     conn = sqlite3.connect(path)
     conn.executescript(
@@ -91,6 +91,7 @@ def test_sqlite_migrates_documents_table_without_version(tmp_path):
     conn.close()
 
     repo = SqliteRepository(path)  # opening migrates the old table
+    request.addfinalizer(repo.close)
     data, version = repo.get_versioned("ontology", "w1", "o1")
     assert data == {"id": "o1"}
     assert version == 0
@@ -99,8 +100,9 @@ def test_sqlite_migrates_documents_table_without_version(tmp_path):
         repo.put_if_version("ontology", "w1", "o1", {"id": "o1"}, 0)
 
 
-def test_sqlite_version_round_trip(tmp_path):
+def test_sqlite_version_round_trip(tmp_path, request):
     repo = SqliteRepository(str(tmp_path / "v.db"))
+    request.addfinalizer(repo.close)
     assert repo.put("capability", "w", "c", {"id": "c", "n": 1}) == 1
     assert repo.put("capability", "w", "c", {"id": "c", "n": 2}) == 2
     assert repo.get_versioned("capability", "w", "c") == ({"id": "c", "n": 2}, 2)

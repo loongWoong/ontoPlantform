@@ -1,3 +1,4 @@
+import { TaskEntry } from "../tasks/TaskEntry";
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowClockwise, ArrowCounterClockwise, CheckCircle, CloudArrowUp,
@@ -152,6 +153,7 @@ export function OperationsView() {
           <span>采样于 <b>{obs.data ? fmtTime(m?.generated_at) : "–"}</b></span>
         </>}
         actions={<>
+          <TaskEntry choices={["publish_ontology","create_rule","analyze_anomaly","diagnose_repair"]}/>
           <Btn variant="subtle" busy={rel.loading || obs.loading}
                onClick={() => { rel.reload(); obs.reload(); canaryInfo.reload(); jobs.reload(); }}>
             <ArrowClockwise size={14} /> 重新计算

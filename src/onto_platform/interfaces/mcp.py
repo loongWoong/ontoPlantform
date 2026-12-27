@@ -46,7 +46,7 @@ _ADMIN_DOMAINS = (
     "twin", "twin_replay", "metric", "metric_analytics", "query_refine",
     "security", "organization", "llm_config", "exports", "webhooks", "event_schemas",
     "event_bridges", "async_tasks", "plugin_sandbox", "executions", "tasks", "task_runs",
-    "task_templates", "models", "profile", "binding", "schema", "ontology_edit",
+    "task_templates", "task_guide", "models", "profile", "binding", "schema", "ontology_edit",
     "relation", "mapping", "release", "objects", "rule", "rule_evaluation",
     "event", "event_transport", "action", "business_action",
     "alert", "alerts", "alert_closure", "page", "page_plan",
@@ -443,6 +443,9 @@ def build_server(platform: Platform | None = None, workspace_id: str = "",
         if not isinstance(payload, dict):
             raise ValidationError("payload must be an object")
         _admin_guard(domain, action)
+        if domain in {"action", "business_action", "release", "app"} and action == "approve":
+            if type(payload.get("approved")) is not bool:
+                raise ValidationError("approved must be an explicit boolean")
         obj = _admin_object(domain)
         if action not in _admin_action_names(domain):
             raise ValidationError(
@@ -477,6 +480,33 @@ def build_server(platform: Platform | None = None, workspace_id: str = "",
                 f"missing arguments for {domain}.{action}: "
                 + ", ".join(missing))
         return fn(**kwargs)
+
+    def _authorize_task_replay(domain, action, payload, result):
+        """A retained idempotency response is not an enduring permission."""
+        wid = _wid()
+        platform.ctx.require(actor, wid, "viewer")
+        if domain in {"task_runs", "task_templates", "task_guide", "tasks"}:
+            platform.ctx.require(actor, wid, "editor")
+            if domain in {"tasks", "task_runs"} and action in {"resume", "run_checks", "submit_input"}:
+                grant = payload.get("grant_ref")
+                if domain == "tasks" or grant:
+                    scope = "input.write" if action == "submit_input" else "task.resume"
+                    platform.tasks._authorize(wid, actor, payload["task_id"], grant, scope)
+            if domain == "tasks" and action == "handoff":
+                grant = platform.tasks.get_grant(wid, actor, result)
+                if grant.get("status") != "active":
+                    raise ValidationError("this grant has already been revoked")
+            if domain == "task_guide" and action in {"begin", "revise"}:
+                platform.task_runs.get(wid, actor, result["id"])
+            if domain == "task_guide" and action == "save_query":
+                platform.task_runs.get(wid, actor, result["task_id"])
+                platform.query.get(wid, actor, result["query_ref"])
+        if domain in {"action", "business_action"}:
+            platform.ctx.require(actor, wid, "editor")
+            if action == "approve":
+                platform.task_guide.get_review(wid, actor, payload["approval_ref"])
+            elif action in {"execute", "reconcile"} and result.get("receipt_ref"):
+                platform.action.get_receipt(wid, actor, result["receipt_ref"])
 
     def _mutation_receipt(domain: str, action: str, payload: dict,
                           key: str) -> tuple[str, str]:
@@ -805,7 +835,7 @@ def build_server(platform: Platform | None = None, workspace_id: str = "",
             """
             if _is_read_action(action):
                 return _ok(_call_admin_action(domain, action, payload))
-            if not confirm:
+            if confirm is not True:
                 return _result(_failure(
                     "confirmation_required",
                     f"{domain}.{action} is a write. Ask the user to confirm "
@@ -830,6 +860,7 @@ def build_server(platform: Platform | None = None, workspace_id: str = "",
                     raise ValidationError(
                         "this idempotency_key was already used for a different "
                         "request; use a new key for a new intent")
+                _authorize_task_replay(domain, action, payload or {}, existing.get("result"))
                 return _ok(existing.get("result"), evidence={
                     "idempotent_replay": True},
                     warnings=["idempotent replay: prior result returned, "

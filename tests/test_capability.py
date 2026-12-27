@@ -226,7 +226,7 @@ def test_agent_capability_without_llm_is_a_clean_error(platform, workspace_id):
     assert "LLM provider" in result["error"]
 
 
-def test_agent_capability_survives_process_restart(tmp_path):
+def test_agent_capability_survives_process_restart(tmp_path, request):
     """New platform instance over the same db: gateway self-heals and
     re-attaches agent runners (definitions in repo, runner rebuilt)."""
     from onto_platform.bootstrap import PlatformConfig, build_platform
@@ -239,6 +239,7 @@ def test_agent_capability_survives_process_restart(tmp_path):
         '{"think": "答", "answer": "V001 余额 100"}',
     ]
     platform = build_platform(PlatformConfig(store="sqlite", db_path=db))
+    request.addfinalizer(platform.close)
     wid = seed_workspace(platform)
     platform.configure_llm(EchoLLMProvider(script))
     capability = platform.capabilities.create(
@@ -248,6 +249,7 @@ def test_agent_capability_survives_process_restart(tmp_path):
 
     # simulate a fresh process: new platform over the same database
     platform2 = build_platform(PlatformConfig(store="sqlite", db_path=db))
+    request.addfinalizer(platform2.close)
     platform2.configure_llm(EchoLLMProvider(script))
     result = platform2.capabilities.invoke(
         wid, "admin", "Vehicle.explain", target="Vehicle/V001", args={})

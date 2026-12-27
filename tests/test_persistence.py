@@ -26,24 +26,29 @@ def test_memory_repository_roundtrip():
     assert repo.delete("ontology", "w1", "o1") is False
 
 
-def test_sqlite_repository_roundtrip(tmp_path):
+def test_sqlite_repository_roundtrip(tmp_path, request):
     repo = SqliteRepository(str(tmp_path / "p.db"))
+    request.addfinalizer(repo.close)
     repo.put("ontology", "w1", "o1", {"name": "交通", "objects": {"A": {}}})
     assert repo.get("ontology", "w1", "o1") == {"name": "交通", "objects": {"A": {}}}
     assert repo.list("ontology", "w1") == [{"name": "交通", "objects": {"A": {}}}]
 
 
-def test_sqlite_and_memory_repositories_agree(tmp_path):
+def test_sqlite_and_memory_repositories_agree(tmp_path, request):
     docs = [{"kind": "ontology", "id": "o1", "data": {"name": "a"}},
             {"kind": "ontology", "id": "o2", "data": {"name": "b"}}]
-    for repo in (InMemoryRepository(), SqliteRepository(str(tmp_path / "q.db"))):
+    persistent = SqliteRepository(str(tmp_path / "q.db"))
+    request.addfinalizer(persistent.close)
+    for repo in (InMemoryRepository(), persistent):
         for doc in docs:
             repo.put(doc["kind"], "w1", doc["id"], doc["data"])
         assert {d["name"] for d in repo.list("ontology", "w1")} == {"a", "b"}
 
 
-def test_audit_logs(tmp_path):
-    for log in (InMemoryAuditLog(), SqliteAuditLog(str(tmp_path / "a.db"))):
+def test_audit_logs(tmp_path, request):
+    persistent = SqliteAuditLog(str(tmp_path / "a.db"))
+    request.addfinalizer(persistent.close)
+    for log in (InMemoryAuditLog(), persistent):
         log.append({"ts": "t1", "actor": "admin", "workspace_id": "w1",
                     "action": "x", "target": "y", "detail": {"k": 1}})
         log.append({"ts": "t2", "actor": "bob", "workspace_id": "w2",
@@ -100,3 +105,34 @@ def test_sqlite_audit_joins_the_repository_transaction(tmp_path):
         "id": "m1", "workspace_id": workspace_id, "value": 1}
     assert reopened.ctx.audit.list(workspace_id)[0]["action"] == "marker.created"
     reopened.close()
+
+
+def test_platform_shutdown_closes_both_runtime_rings_without_deleting_state(tmp_path):
+    from contextlib import closing
+    from concurrent.futures import ThreadPoolExecutor
+    import sqlite3
+    import pytest
+    from onto_platform.errors import ValidationError
+    from conftest import seed_workspace
+
+    config = PlatformConfig(store="sqlite", db_path=str(tmp_path / "platform.db"),
+                            runtime_data_dir=str(tmp_path / "runtime"))
+    with closing(build_platform(config)) as p:
+        w = seed_workspace(p)
+        provider = p.ctx.gateways
+        live = p.ctx.gateway_for(w)
+        with ThreadPoolExecutor(max_workers=6) as workers:
+            copies = list(workers.map(lambda _: provider.for_workspace(w, {}, ring="canary"), range(12)))
+        assert len({id(g) for g in copies}) == 1
+        assert live is not copies[0]
+        handles = [g._store._conn for g in (live, copies[0])]
+    p.close()
+    for conn in handles:
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+    with pytest.raises(ValidationError, match="closed"):
+        provider.for_workspace(w, {})
+    with closing(build_platform(config)) as reopened:
+        restored = reopened.ctx.gateway_for(w)
+        assert restored.get_object("Vehicle/V001")["properties"]["balance"] == 100
+

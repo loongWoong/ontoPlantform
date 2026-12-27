@@ -2,8 +2,7 @@
 """Run the frozen-profile model matrix used by scheduled CI (M10.4-B).
 
 This is a deterministic, offline smoke matrix.  It exits non-zero only when
-an evaluation run cannot be produced; thresholds are evaluated by the release
-gate using the generated reports.
+an evaluation run cannot be produced; the simulated output is never valid release evidence.
 """
 from __future__ import annotations
 
@@ -41,7 +40,7 @@ def main() -> int:
             runs.append({"dataset_ref": key, "manifest_ref": manifest,
                          "run_ref": result["run_ref"],
                          "usage": result["usage"]})
-        payload = {"schema": "onto.ci-model-matrix/1", "runs": runs,
+        payload = {"source": "simulation", "release_eligible": False, "schema": "onto.ci-model-matrix/1", "runs": runs,
                    "python": sys.version.split()[0]}
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)

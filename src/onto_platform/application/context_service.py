@@ -217,13 +217,19 @@ class ContextService:
                 focus_refs: list[Any] | None = None,
                 filters: dict | None = None, *,
                 timezone: str | None = None,
-                selection: list[Any] | None = None,
-                owner: str | None = None) -> dict:
+                selection: list[Any] | None = None) -> dict:
+        return self._resolve(workspace_id, actor, task_id, focus_refs, filters,
+                             timezone=timezone, selection=selection, owner=actor)
+
+    def _resolve(self, workspace_id: str, actor: str, task_id: str, focus_refs=None, filters=None,
+                 *, timezone=None, selection=None, owner: str) -> dict:
         self._require(actor, workspace_id)
         if not isinstance(task_id, str) or not task_id.strip():
             raise ValidationError("task_id must be a non-empty string")
         task_id = task_id.strip()
         previous = self._current(workspace_id, task_id)
+        if previous and previous.get("owner") != (owner or actor):
+            raise AccessDeniedError("task context belongs to another user")
         version = int((previous or {}).get("version") or 0) + 1
         now_text = self._ctx.clock()
         normalized_filters, tz_name, window = self._normalize_filters(
@@ -290,6 +296,9 @@ class ContextService:
             "query_submitted": False, "created_at": now_text, "updated_at": now_text,
         }
         with self._ctx.transaction():
+            current = self._current(workspace_id, task_id)
+            if (current or {}).get("context_ref") != (previous or {}).get("context_ref"):
+                raise ConcurrencyConflictError("task context changed, reload and retry")
             self._ctx.repo.put(CONTEXT_KIND, workspace_id, task_id, record)
             self._ctx.repo.put(CONTEXT_REF_KIND, workspace_id, context_ref, {
                 "id": context_ref, "workspace_id": workspace_id,
@@ -302,6 +311,8 @@ class ContextService:
             include_semantics: bool = False) -> dict:
         self._require(actor, workspace_id)
         record = self._load_ref(workspace_id, context_ref)
+        if actor != record.get("owner"):
+            raise AccessDeniedError("delegate must use task handoff")
         current = self._current(workspace_id, record.get("task_id") or "")
         if current is None or current.get("context_ref") != context_ref:
             raise ConcurrencyConflictError(
@@ -330,7 +341,27 @@ class ContextService:
     def read(self, workspace_id: str, actor: str, context_ref: str,
              cursor: int = 0, limit: int = 20) -> dict:
         self._require(actor, workspace_id)
-        record = self.get(workspace_id, actor, context_ref)
+        record = self._load_ref(workspace_id, context_ref)
+        if record.get("owner") == actor:
+            record = self.get(workspace_id, actor, context_ref)
+        else:
+            # Older SDKs page by context_ref only. Require a live, task-specific
+            # evidence grant on every page, even after the first successful read.
+            from .task_handoff import GRANT_KIND, TaskHandoffService
+            authorized = False
+            if record.get("context_ref") == context_ref:
+                handoff = TaskHandoffService(self._ctx, None)
+                for grant in self._ctx.repo.list(GRANT_KIND, workspace_id):
+                    if grant["task_id"] != record["task_id"] or grant["delegate_id"] != actor:
+                        continue
+                    try:
+                        handoff._authorize(workspace_id, actor, record["task_id"], grant["grant_ref"], "evidence.read")
+                    except AccessDeniedError:
+                        continue
+                    authorized = True
+                    break
+            if not authorized:
+                raise AccessDeniedError("a live evidence grant is required")
         if record.get("state") != "ready":
             raise ValidationError(
                 f"focus is {record.get('state')!r}; resolve or select one object before querying")

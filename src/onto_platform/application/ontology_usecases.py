@@ -20,7 +20,7 @@ from ..domain.ontology.model import (
     VocabularyTerm,
 )
 from ..domain.ontology.validation import validate_ontology
-from ..errors import NotFoundError, ValidationError
+from ..errors import NotFoundError, RuntimeUnavailableError, ValidationError
 from .common import ApplicationContext
 
 
@@ -856,6 +856,26 @@ class SchemaPublisher:
                         self._ctx, workspace_id, gateway),
                 ),
             )
+
+
+class OntologySnapshot:
+    """Read design and serving state, including a new or draft-only workspace."""
+
+    def __init__(self, ctx: ApplicationContext) -> None:
+        self._ctx = ctx
+
+    def __call__(self, workspace_id: str, actor: str) -> dict:
+        self._ctx.require(actor, workspace_id, "viewer")
+        ontology = _load_workspace_ontology(self._ctx, workspace_id, required=False)
+        deployment = self._ctx.repo.get("deployment", workspace_id, "current")
+        try:
+            runtime = self._ctx.gateway_for(workspace_id).describe()
+        except RuntimeUnavailableError:
+            runtime = None
+        return {"ontology": ontology.to_dict() if ontology else None, "runtime": runtime,
+                "runtime_status": "ready" if runtime is not None else
+                ("unavailable" if deployment or (ontology and ontology.lifecycle == "published")
+                 else "unpublished")}
 
 
 class DescribeRuntime:

@@ -1,5 +1,7 @@
 # 下一版本开发索引
 
+当前验收范围与复现步骤见[完整性修复记录](completeness-review.md)。历史工单勾选不代表已满足发布门禁。
+
 [返回总计划](../plan-next-ai-native.md) · [公共契约、状态机与联调样例](contract.md) · [现有管理操作表](../../skills/onto-platform/references/admin-operations.md)
 
 分册编号表示职责。按下方批次实施，同一模块可跨批次交付。每个 M 编号对应一项可独立评审的功能，A、B、C 分别跟踪契约、实现和验收。管理域列标记上一版 24 域的主责归属，新发现的能力由 M01.1 补登记。

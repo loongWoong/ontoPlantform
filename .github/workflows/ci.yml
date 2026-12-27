@@ -9,6 +9,7 @@ name: ci
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   schedule:
     - cron: "17 18 * * *"
@@ -44,6 +45,16 @@ jobs:
           # tests really run in CI instead of being skipped.
           python -m pip install -e "ontoPlantform[dev,interop]"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Compile TypeScript SDK before cross-client tests
+        shell: pwsh
+        working-directory: ontoPlantform/frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx --no-install tsc -p ../sdk/typescript/tsconfig.json
+
       - name: Kernel suite
         shell: pwsh
         working-directory: ontoRK
@@ -69,7 +80,7 @@ jobs:
         shell: pwsh
         working-directory: ontoPlantform/frontend
         run: |
-          npm install --no-audit --no-fund
+          npm test
           npm run build
 
   scheduled-matrix:
@@ -97,12 +108,29 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Frontend dependencies
         working-directory: ontoPlantform/frontend
-        run: npm ci --no-audit --no-fund
-      - name: Model matrix (offline/small/medium/strong)
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          npx --no-install playwright install chromium
+      - name: Guided tasks, isolation, local routing and recorded replies
+        working-directory: ontoPlantform
+        env:
+          CHROME_CHANNEL: bundled
+          PYTHONPATH: .:src:../ontoRK/src
+        run: |
+          python scripts/verify_task_routing.py --output "$RUNNER_TEMP/routing.json"
+          python scripts/verify_task_routing.py --replay docs/next-ai/evidence/task-routing-live.json --output "$RUNNER_TEMP/routing-replay.json"
+          python scripts/verify_task_matrix.py --output "$RUNNER_TEMP/tasks.json"
+          python scripts/verify_task_matrix.py --replay docs/next-ai/evidence/task-matrix-live.json --output "$RUNNER_TEMP/tasks-replay.json"
+          python scripts/verify_task_restart.py --output "$RUNNER_TEMP/task-restarts.json"
+          ONTO_BROWSER_OUTPUT="$RUNNER_TEMP/onto-browser" python scripts/verify_task_center.py
+      - name: Simulated matrix smoke and offline business queries
         working-directory: ontoPlantform
         env:
           PYTHONPATH: .:src:../ontoRK/src
-        run: python scripts/ci_model_matrix.py --output docs/ci-model-matrix.json
+        run: |
+          python scripts/ci_model_matrix.py --output docs/ci-model-matrix.json
+          python scripts/verify_model_queries.py --output docs/ci-queries.json
       - name: Cross-entry end-to-end smoke
         working-directory: ontoPlantform
         env:
@@ -151,3 +179,13 @@ jobs:
         run: |
           python scripts/ci_model_matrix.py --output docs/ci-model-matrix.json
           python scripts/e2e_v03.py
+
+      - name: Require release evidence for the exact commit
+        working-directory: ontoPlantform
+        env:
+          PYTHONPATH: .:src:../ontoRK/src
+          RELEASE_EVIDENCE: ${{ vars.ONTO_RELEASE_REPORTS }}
+        run: |
+          printf '%s' "$RELEASE_EVIDENCE" > "$RUNNER_TEMP/release.json"
+          test -s "$RUNNER_TEMP/release.json" || { echo "::error::Missing ONTO_RELEASE_REPORTS"; exit 1; }
+          python scripts/check_release_reports.py --commit "$GITHUB_SHA" "$RUNNER_TEMP/release.json"

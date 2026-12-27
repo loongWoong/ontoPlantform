@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import {
-  ChartLineUp, Database, GearSix, Graph, Layout, Lightning, Pulse, Robot, ShieldCheck,
+  ChartLineUp, ListChecks, Database, GearSix, Graph, Layout, Lightning, Pulse, Robot, ShieldCheck,
   Sparkle, SquaresFour, Target,
 } from "@phosphor-icons/react";
 
@@ -11,6 +11,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
     group: "工作台",
     items: [
       { id: "workbench", label: "工作台", icon: <SquaresFour size={16} /> },
+      { id: "tasks", label: "任务中心", icon: <ListChecks size={16} /> },
       { id: "assistant", label: "AI 助手", icon: <Sparkle size={16} /> },
     ],
   },
@@ -49,7 +50,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
 ];
 
 export const PAGE_LABEL: Record<string, string> = {
-  workbench: "工作台", ontology: "本体", data: "数据", capability: "能力",
+  workbench: "工作台", tasks: "任务中心", ontology: "本体", data: "数据", capability: "能力",
   application: "应用", state: "对象实例", metrics: "指标", smartui: "智能视图", aiview: "AI视图",
   operations: "运行", assistant: "AI 助手", settings: "设置", security: "权限",
 };

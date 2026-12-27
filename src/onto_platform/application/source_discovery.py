@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 import fnmatch
 import hashlib
+from itertools import islice
 import json
 from pathlib import Path
 import sqlite3
@@ -32,7 +33,7 @@ def discovery_contract() -> dict:
         "scope": "null/'*', list include names, or {include,exclude,read_only,max_assets}",
         "credential": "credential_ref env:/vault:/secret:/ref: only; raw secret fields rejected",
         "phases": ["network", "auth", "read"],
-        "snapshot": "content-addressed stable while metadata is unchanged; assets dedupe by stable id",
+        "snapshot": "content-addressed by metadata, visible samples and read status; assets dedupe by stable id",
         "sampling": "explicit limit 1..100; sensitive field values masked",
         "denied": "denied asset names are omitted, only denied_count is returned",
         "timeout": "partial snapshot returns timeout count/status and a cursor; retry cursor reads same snapshot",
@@ -52,10 +53,14 @@ def _mask_value(value: Any) -> Any:
     return _MASK
 
 
+def sensitive_field(key: str) -> bool:
+    return any(part in str(key).lower() for part in _SENSITIVE)
+
+
 def _mask_row(row: dict) -> dict:
     out = {}
     for key, value in row.items():
-        if any(part in str(key).lower() for part in _SENSITIVE):
+        if sensitive_field(key):
             out[key] = _mask_value(value)
         else:
             out[key] = value
@@ -247,7 +252,7 @@ class SourceDiscovery:
                 if len(assets) >= parsed_scope["max_assets"]:
                     break
                 row = self._generic_asset(workspace_id, connection_ref, str(name),
-                                           asset or {}, connector, page_size)
+                                           asset or {}, connector, page_size, source_kind)
                 if row.get("_denied"):
                     denied_count += 1
                     continue
@@ -261,9 +266,9 @@ class SourceDiscovery:
                 assets.append(row)
 
         deduped = list({row["asset_id"]: row for row in assets}.values())
-        metadata = [{k: v for k, v in row.items() if k != "sample"} for row in deduped]
         digest = _digest({"connection_ref": connection_ref, "kind": source_kind,
-                          "scope_digest": scope_digest, "assets": metadata,
+                          "scope_digest": scope_digest, "assets": deduped,
+                          "timeout_count": timeout_count, "read_failed_count": read_failed,
                           "denied_count": denied_count})
         snapshot_ref = "snapshot_" + digest[:16]
         snapshot = {
@@ -277,7 +282,13 @@ class SourceDiscovery:
             "actor": actor, "diagnostics": diagnostics,
         }
         with self._ctx.transaction():
-            self._ctx.repo.put(SNAPSHOT_KIND, workspace_id, snapshot_ref, snapshot)
+            previous = self._ctx.repo.get(SNAPSHOT_KIND, workspace_id, snapshot_ref)
+            if previous:
+                if previous.get("digest") != digest:
+                    raise ValidationError("snapshot reference conflict")
+                snapshot = previous
+            else:
+                self._ctx.repo.put(SNAPSHOT_KIND, workspace_id, snapshot_ref, snapshot)
             self._ctx.audit_event(actor, workspace_id, "source.discovered",
                                   connection_ref, {"snapshot_ref": snapshot_ref,
                                                    "asset_count": len(deduped),
@@ -318,18 +329,24 @@ class SourceDiscovery:
         return "unknown"
 
     def _generic_asset(self, workspace_id: str, connection_ref: str, name: str,
-                       asset: dict, connector: Any, limit: int) -> dict:
+                       asset: dict, connector: Any, limit: int, source_kind: str) -> dict:
         config = asset.get("config") if isinstance(asset, dict) else {}
         config = config if isinstance(config, dict) else {}
         rows: list[dict] = []
         status = "readable"
         flags: dict = {}
-        source_kind = str(config.get("_kind") or "")
+        total = None
         try:
-            if source_kind == "static" or "rows" in config:
-                rows = list(config.get("rows") or [])
+            if source_kind == "static":
+                records = config.get("rows")
+                if not isinstance(records, list):
+                    raise ValidationError("静态表缺少完整记录。")
+                total = len(records)
+                rows = records[:limit + 1]
             else:
-                rows = list(connector.fetch(config))
+                # A connector may be paginated or streaming. Even exhausting a
+                # single fetch is not proof of the source's total row count.
+                rows = list(islice(connector.fetch(config), limit + 1))
         except Exception as exc:
             category = _classify(exc)
             if category == "read_denied":
@@ -344,7 +361,7 @@ class SourceDiscovery:
         limited = rows[:limit]
         columns = []
         if limited:
-            for key in limited[0]:
+            for key in dict.fromkeys(k for row in limited if isinstance(row, dict) for k in row):
                 values = [row.get(key) for row in limited if isinstance(row, dict)]
                 columns.append({"name": str(key), "type": self._column_type(values),
                                 "nullable": any(v is None for v in values)})
@@ -358,7 +375,7 @@ class SourceDiscovery:
             "updated_at": config.get("updated_at") or config.get("modified_at"),
             "sample": [_mask_row(row) for row in limited if isinstance(row, dict)],
             "sample_limit": limit, "sample_count": len(limited),
-            "total_count": len(rows), "truncated": len(rows) > limit,
+            "total_count": total, "total_verified": total is not None, "truncated": len(rows) > limit,
             "read_status": status,
             **flags,
         }
@@ -375,6 +392,7 @@ class SourceDiscovery:
         denied = 0
         timeouts = 0
         try:
+            conn.execute("BEGIN")
             names = conn.execute(
                 "SELECT name, type FROM sqlite_master "
                 "WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' "
@@ -436,8 +454,8 @@ class SourceDiscovery:
                     "updated_at_field": updated_at,
                     "sample": sample, "sample_limit": limit,
                     "sample_count": len(sample), "truncated": bool(total is not None and total > len(sample)),
-                    "read_status": "timeout" if table_timeout else "readable",
-                    "row_count": total,
+                    "read_status": "timeout" if table_timeout else ("read_failed" if total is None else "readable"),
+                    "row_count": total, "total_verified": total is not None,
                 })
         finally:
             conn.close()

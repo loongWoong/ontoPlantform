@@ -132,8 +132,7 @@ def test_async_queue_survives_restart_and_runs_once(sqlite_platform, tmp_path):
         args={"amount": 1}, delay_seconds=0)
     row = sqlite_platform.ctx.repo.raw.get("async_task", wid, task["id"])
     assert row["status"] == "pending"
-    sqlite_platform.stop_scheduler()
-    sqlite_platform.ctx.repo.close()
+    sqlite_platform.close()
 
     # A new process reads the same SQLite file and rebuilds the queue.
     restarted = build_platform(PlatformConfig(
@@ -148,8 +147,7 @@ def test_async_queue_survives_restart_and_runs_once(sqlite_platform, tmp_path):
         done = restarted.ctx.repo.raw.get("async_task", wid, task["id"])
         assert done["status"] == "done"
     finally:
-        restarted.stop_scheduler()
-        restarted.ctx.repo.close()
+        restarted.close()
 
 
 # ---------------------------------------------------------------------------

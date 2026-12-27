@@ -53,6 +53,8 @@ class OpenAICompatProvider:
         api_key: str = "",
         temperature: float = 0.0,
         timeout: float = 120.0,
+        max_tokens: int | None = None,
+        response_format: dict | None = None,
     ) -> None:
         self._url = chat_completions_url(base_url)
         self._model = model
@@ -61,6 +63,8 @@ class OpenAICompatProvider:
         self._api_key = api_key
         self._temperature = temperature
         self._timeout = timeout
+        self._max_tokens = max_tokens
+        self._response_format = response_format
 
     def complete(self, messages) -> object:
         from ...ports.llm import LLMResponse
@@ -70,6 +74,8 @@ class OpenAICompatProvider:
                 "model": self._model,
                 "messages": [{"role": m.role, "content": m.content} for m in messages],
                 "temperature": self._temperature,
+                **({"response_format": self._response_format} if self._response_format else {}),
+                **({"max_tokens": self._max_tokens} if self._max_tokens is not None else {}),
             }
         ).encode("utf-8")
         headers = {"Content-Type": "application/json"}

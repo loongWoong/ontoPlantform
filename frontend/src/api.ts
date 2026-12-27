@@ -1759,7 +1759,18 @@ async function call<T>(path: string, init: RequestInit = {}, timeoutMs = TIMEOUT
     const res = await fetch(path, { ...init, headers, signal: ctrl.signal });
     const text = await res.text();
     let data: unknown = null;
-    if (text) { try { data = JSON.parse(text); } catch { /* 非 JSON */ } }
+    if (text) {
+      try { data = JSON.parse(text); } catch {
+        if (res.ok) throw new ApiError("服务器响应不完整，请核对执行结果。", res.status, "InvalidResponse", "invalid_response");
+      }
+    }
+    if (res.ok && /\/task(?:-guide|-run)?\//.test(path)) {
+      const receipt = data as Record<string,unknown> | null;
+      const step = /\/task\/[^/]+\/(?:progress|checks|resume)(?:\?|$)/.test(path);
+      if (!receipt || typeof receipt !== "object" || Array.isArray(receipt) || !Object.keys(receipt).length ||
+          (step && (!receipt.task_id || !receipt.status || !Number.isInteger(receipt.version))))
+        throw new ApiError("没有收到完整任务回执，请核对执行结果。", res.status, "InvalidResponse", "missing_receipt");
+    }
     if (!res.ok) {
       const d = (data || {}) as { error?: string; type?: string; code?: string; retryable?: boolean };
       throw new ApiError(friendly(d.error || res.statusText || `HTTP ${res.status}`),
@@ -2268,7 +2279,9 @@ export interface Api {
   /** 清空工作空间的业务内容（保留空间、成员、模型配置与审计）；confirmName 必须精确等于空间名。 */
   resetWorkspace(wid: string, confirmName: string): Promise<ResetWorkspaceResult>;
 
-  ontology(wid: string): Promise<Ontology>;
+  ontologySnapshot(wid: string): Promise<{ ontology: Ontology | null; runtime: RuntimeDescribe | null;
+    runtime_status: "ready" | "unavailable" | "unpublished" }>;
+  ontology(wid: string): Promise<Ontology | null>;
   createOntology(wid: string, name: string, description: string): Promise<Ontology>;
   /** 整对象 upsert：不传的字段会被后端按缺省值覆盖（identity 变空、category 变 object），
    *  所以编辑器必须回传完整 payload。删属性=少提交一项。 */
@@ -2618,7 +2631,10 @@ export const api: Api = {
   resetWorkspace: (wid, confirmName) =>
     post(ws(wid, "/reset"), { confirm: true, confirm_name: confirmName }),
 
-  ontology: wid => call(ws(wid, "/ontology")),
+  ontologySnapshot: wid => call(ws(wid, "/ontology/snapshot")),
+  // A new workspace is valid and has no ontology yet. The snapshot contract
+  // distinguishes that state from transport or authorization errors.
+  ontology: async wid => (await api.ontologySnapshot(wid)).ontology,
   createOntology: (wid, name, description) => post(ws(wid, "/ontology"), { name, description }),
   addObject: (wid, b) => post(ws(wid, "/ontology/objects"), b),
   addRelation: (wid, b) => post(ws(wid, "/ontology/relations"), b),
@@ -3029,3 +3045,38 @@ export const api: Api = {
 
 export const assetNames = (d: DataSource): string[] =>
   Array.isArray(d.assets) ? d.assets.map(a => a.name) : Object.keys(d.assets || {});
+
+/** New task modules share the same token, timeout and error handling as the console. */
+export const workspaceApi = {
+  get: <T,>(wid: string, path: string) => call<T>(ws(wid, path)),
+  post: <T,>(wid: string, path: string, data: unknown, timeout = TIMEOUT) =>
+    post<T>(ws(wid, path), data, timeout),
+};
+
+export interface QueryRun {
+  id: string;
+  template_id: string;
+  checkpoint_version: number;
+  status: string;
+  inputs: { object_type: string };
+  steps: { id: string; title: string; status: string; error?: string }[];
+  results: { verify_result?: { count: number } };
+}
+
+export const queryTasks = {
+  async create(wid: string, object_type: string) {
+    const task_id = crypto.randomUUID();
+    const context = await post<{context_ref: string}>(ws(wid, "/context/resolve"), { task_id });
+    const plan = await post<{plan_ref: string}>(ws(wid, "/task-plan"), {
+      template_id: "query_objects", inputs: { object_type }, context_ref: context.context_ref,
+    });
+    return post<QueryRun>(ws(wid, "/task-plan/instantiate"), { plan_ref: plan.plan_ref, task_id });
+  },
+  get: (wid: string, id: string) =>
+    call<QueryRun>(ws(wid, `/task-run/${encodeURIComponent(id)}`)),
+  resume: (wid: string, task: QueryRun) =>
+    post(ws(wid, `/task/${encodeURIComponent(task.id)}/resume`), { checkpoint_version: task.checkpoint_version }),
+  grant: (wid: string, task_id: string, delegate_ref: string) =>
+    post<{grant_ref: string}>(ws(wid, "/task/handoff"), { task_id, delegate_ref, scope: ["task.read", "task.resume"] }),
+  revoke: (wid: string, grant_ref: string) => post(ws(wid, "/task/revoke"), { grant_ref }),
+};

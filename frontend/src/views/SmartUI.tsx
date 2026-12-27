@@ -1,3 +1,4 @@
+import { TaskEntry } from "../tasks/TaskEntry";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { ArrowSquareOut, ArrowsClockwise, Sparkle } from "@phosphor-icons/react";
 import { ExternalPanel } from "./ExternalPanel";
@@ -66,6 +67,7 @@ export function SmartUIView() {
         desc="同一个工作空间的本体、数据与能力，编译成一套可交互的视图；不是静态截图，也不是另起一份样例数据。此页不调用模型，模型生成在独立的「AI视图」中。"
         actions={
           <div className="btn-row">
+          <TaskEntry choices={["build_dashboard"]}/>
             <Btn variant="subtle" onClick={() => { meta.reload(); catalog.reload(); }} busy={meta.loading || catalog.loading}>
               <ArrowsClockwise size={14} /> 刷新元数据
             </Btn>

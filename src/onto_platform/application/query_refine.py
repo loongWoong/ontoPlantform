@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 
-from ..errors import NotFoundError, ValidationError
+from ..errors import AccessDeniedError, NotFoundError, ValidationError
 from .common import ApplicationContext, published_ontology_row
 
 QUERY_REFINE_SCHEMA = "onto.query-refine/1"
@@ -57,18 +57,74 @@ class QueryRefineService:
     def describe(self) -> dict:
         return query_refine_contract()
 
-    def _query(self, workspace_id: str, query_ref: str) -> dict:
+    def _query(self, workspace_id: str, query_ref: str, actor: str) -> dict:
         row = self._ctx.repo.get(QUERY_KIND, workspace_id, query_ref)
         if row is None:
             raise NotFoundError(f"query not found: {query_ref!r}")
+        if row.get("created_by") != actor and not self._shared_binding(workspace_id, actor, row):
+            raise AccessDeniedError("请使用自己保存的查询。")
         return row
+
+    def _shared_binding(self, workspace_id, actor, row):
+        # Older page bindings had no creator. Never infer ownership for modern
+        # snapshots, raw objects or unversioned data without evidence.
+        if (any(key in row for key in ("schema", "created_by", "visibility_digest"))
+                or not row.get("evidence_ref") or row.get("workspace_id") != workspace_id):
+            return False
+        if "rows" not in (row.get("result") or {}):
+            return True
+        if row.get("kind") != "metric" or not row.get("metric_version") or not row.get("result_ref"):
+            return False
+        # Only the workspace owner may rebuild the legacy metric bundle. Other
+        # users receive its role-filtered export, never the underlying rows.
+        self._ctx.require(actor, workspace_id, "owner")
+        return True
+
+    def _visibility(self, workspace_id, actor):
+        security = self._ctx.security
+        if not security:
+            return _digest([workspace_id, actor])
+        principal = security.principal(actor, workspace_id)
+        policy = security.active_policy(workspace_id)
+        return _digest([workspace_id, actor, principal.tenant_id, sorted(principal.roles),
+                        principal.attributes, policy.hash, policy.version])
+
+    def _require_snapshot_access(self, workspace_id, actor, row):
+        """Historical data requires its original visibility. Recompute uses current rights."""
+        if self._shared_binding(workspace_id, actor, row):
+            return
+        if row.get("visibility_digest") != self._visibility(workspace_id, actor):
+            # Revalidate pre-upgrade snapshots and changed policy contexts. Never
+            # rewrite an immutable result with partially redacted data.
+            fresh = self._execute(workspace_id, actor, self._tree(row))
+            field = "rows" if row["kind"] == "object" else "values"
+            if (fresh["result"].get(field) != row["result"].get(field)
+                    or fresh["result"].get("total") != row["result"].get("total")):
+                raise AccessDeniedError("可见范围已变化，请按当前权限重新计算。")
+        if row.get("kind") != "object":
+            return
+        from .semantic_query import digest
+        for path in row.get("paths") or []:
+            if path.get("kind") != "virtual":
+                continue
+            ref = digest([path["app_id"], path["alias"]])
+            plan = self._ctx.repo.get("read_plan", workspace_id, ref) or {}
+            spec = plan.get("spec") or {}
+            if actor not in spec.get("readers", []) or (
+                "revision" in path and (path["revision"] != plan.get("revision") or not spec.get("allow_agent"))
+            ):
+                raise AccessDeniedError("读取计划或授权已变更，请重新选择可用路径。")
+        result = row.get("result") or {}
+        masked = self._platform.objects._masked_fields(workspace_id, actor, result.get("object_type"))
+        if set(result.get("auth_scope", {}).get("masked_fields", [])) != masked:
+            raise AccessDeniedError("对象字段权限已变化，请按当前权限重新计算。")
 
     @staticmethod
     def _tree(record: dict) -> dict:
         return {key: deepcopy(value) for key, value in record.items()
                 if key not in ("id", "query_ref", "workspace_id", "tenant_id", "version",
                                "parent_ref", "root_ref", "created_at", "created_by",
-                               "evidence_ref", "result", "result_ref", "diff", "schema")}
+                               "evidence_ref", "result", "result_ref", "diff", "schema", "visibility_digest")}
 
     def _normalize_post_leaf(self, node: dict):
         if not isinstance(node, dict):
@@ -278,8 +334,13 @@ class QueryRefineService:
 
     def _store_query(self, workspace_id: str, actor: str, tree: dict, *,
                      parent: dict | None = None) -> dict:
+        if set(tree) != set(self._tree(tree)):
+            raise ValidationError("query metadata and evidence are assigned by the server")
         query_ref = "query_" + self._ctx.id_factory()
+        visibility = self._visibility(workspace_id, actor)
         executed = self._execute(workspace_id, actor, tree)
+        if visibility != self._visibility(workspace_id, actor):
+            raise AccessDeniedError("查询期间权限发生变化，请重新计算。")
         evidence_ref = self._evidence(workspace_id, actor, query_ref, tree,
                                       executed["result"], executed,
                                       parent_evidence_ref=(parent or {}).get("evidence_ref"))
@@ -291,6 +352,7 @@ class QueryRefineService:
                   "created_at": self._ctx.clock(), "created_by": actor,
                   "evidence_ref": evidence_ref,
                   "result_ref": executed.get("result_ref"),
+                  "visibility_digest": visibility,
                   "result": deepcopy(executed["result"]),
                   **deepcopy(tree)}
         self._ctx.repo.put(QUERY_KIND, workspace_id, query_ref, record)
@@ -310,13 +372,17 @@ class QueryRefineService:
 
     def get(self, workspace_id: str, actor: str, query_ref: str) -> dict:
         self._ctx.require(actor, workspace_id, "viewer")
-        return self._query(workspace_id, query_ref)
+        row = self._query(workspace_id, query_ref, actor)
+        self._require_snapshot_access(workspace_id, actor, row)
+        return row
 
     def get_evidence(self, workspace_id: str, actor: str, evidence_ref: str) -> dict:
         self._ctx.require(actor, workspace_id, "viewer")
         row = self._ctx.repo.get(QUERY_EVIDENCE_KIND, workspace_id, evidence_ref)
         if row is None:
             raise NotFoundError(f"query evidence not found: {evidence_ref!r}")
+        if row.get("actor", actor) != actor:
+            raise AccessDeniedError("查询证据属于其他账号。")
         return row
 
     def refine(self, workspace_id: str, actor: str, query_ref: str,
@@ -324,7 +390,7 @@ class QueryRefineService:
         self._ctx.require(actor, workspace_id, "viewer")
         if not isinstance(patch, dict) or not patch:
             raise ValidationError("patch must specify at least one explicit field")
-        original = self._query(workspace_id, query_ref)
+        original = self._query(workspace_id, query_ref, actor)
         old_tree = self._tree(original)
         kind = old_tree.get("kind") or "object"
         if kind == "metric" and "filter" in patch:
@@ -383,7 +449,7 @@ class QueryRefineService:
 
     def recompute(self, workspace_id: str, actor: str, query_ref: str) -> dict:
         self._ctx.require(actor, workspace_id, "viewer")
-        record = self._query(workspace_id, query_ref)
+        record = self._query(workspace_id, query_ref, actor)
         tree = self._tree(record)
         executed = self._execute(workspace_id, actor, tree)
         evidence_ref = self._evidence(workspace_id, actor, query_ref, tree,
@@ -398,7 +464,7 @@ class QueryRefineService:
         self._ctx.require(actor, workspace_id, "viewer")
         if verdict not in ("correct", "incorrect", "partial"):
             raise ValidationError("verdict must be correct/incorrect/partial")
-        self._query(workspace_id, query_ref)
+        self._query(workspace_id, query_ref, actor)
         feedback_ref = "query_feedback_" + self._ctx.id_factory()
         record = {"id": feedback_ref, "feedback_ref": feedback_ref,
                   "workspace_id": workspace_id, "query_ref": query_ref,
@@ -410,6 +476,7 @@ class QueryRefineService:
 
     def list_feedback(self, workspace_id: str, actor: str, query_ref: str) -> list[dict]:
         self._ctx.require(actor, workspace_id, "viewer")
+        self._query(workspace_id, query_ref, actor)
         return [row for row in self._ctx.repo.list(QUERY_FEEDBACK_KIND, workspace_id)
                 if row.get("query_ref") == query_ref]
 

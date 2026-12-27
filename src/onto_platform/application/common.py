@@ -102,7 +102,9 @@ class ApplicationContext:
 
     # ---- governance helpers ----
 
-    def llm_for(self, workspace_id: str, *, timeout: float | None = None):
+    def llm_for(self, workspace_id: str, *, timeout: float | None = None,
+                workspace_only: bool = False, max_tokens: int | None = None,
+                response_format: dict | None = None):
         """The workspace's own model provider, else the platform default.
 
         ``llm_config`` is per workspace so one tenant's credential/model
@@ -126,13 +128,17 @@ class ApplicationContext:
             kwargs = {}
             if timeout is not None:
                 kwargs["timeout"] = timeout
+            if max_tokens is not None:
+                kwargs["max_tokens"] = max_tokens
+            if response_format is not None:
+                kwargs["response_format"] = response_format
             return OpenAICompatProvider(
                 base_url=row.get("base_url") or "https://api.openai.com/v1",
                 model=row.get("model") or "gpt-4o-mini",
                 api_key=key,
                 **kwargs,
             )
-        return self.llm
+        return None if workspace_only else self.llm
 
     def require(self, actor: str, workspace_id: str, role: str = "editor") -> None:
         if self.security is not None:

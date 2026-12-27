@@ -141,9 +141,10 @@ def test_compensation_failure_goes_manual_and_keeps_original_ledger(platform, wo
     assert any(h["event"] == "compensation.failed" for h in task["history"])
 
 
-def test_restart_waits_for_approval_then_two_clients_resume_once(tmp_path):
+def test_restart_waits_for_approval_then_two_clients_resume_once(tmp_path, request):
     db = str(tmp_path / "workflow.db")
     first = build_platform(PlatformConfig(store="sqlite", db_path=db))
+    request.addfinalizer(first.close)
     wid = seed_workspace(first)
     started = first.task_workflow.start(wid, "admin", "restart-task", [
         {"id": "approval", "kind": "approval"},
@@ -153,6 +154,7 @@ def test_restart_waits_for_approval_then_two_clients_resume_once(tmp_path):
     version = started["checkpoint_version"]
 
     restarted = build_platform(PlatformConfig(store="sqlite", db_path=db))
+    request.addfinalizer(restarted.close)
     pending = restarted.task_workflow.get(wid, "admin", "restart-task")
     assert pending["status"] == "waiting_approval"
     assert pending["checkpoint_version"] == version

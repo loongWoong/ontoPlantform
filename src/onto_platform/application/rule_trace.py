@@ -9,7 +9,7 @@ import json
 from ..domain.rule.engine import evaluate_rule
 from ..domain.rule.graph import analyze_rule_graph
 from ..domain.rule.model import MISSING, RuleSpec
-from ..errors import NotFoundError, ValidationError
+from ..errors import AccessDeniedError, ConcurrencyConflictError, NotFoundError, ValidationError
 from .common import ApplicationContext, published_ontology_row
 
 RULE_EVAL_SCHEMA = "onto.rule-evaluation/1"
@@ -22,6 +22,7 @@ def rule_evaluation_contract() -> dict:
         "schema": RULE_EVAL_SCHEMA,
         "evaluate": "rule.evaluate(rule_version, object_refs[], window) -> hits[], unknowns[], evidence_ref",
         "rule_version": "rule id, id@vN, or {id, version}; exact version required",
+        "time": "compare_endpoints replays each object at start and end. Other windows annotate a current-state trial.",
         "tri_state": "condition/when uses true/false/unknown; missing/null fields without null operators are unknowns, never normal",
         "hit": "rule/version/object/priority/severity/field/actual/operator/expected/trace/explanation",
         "evidence": "rule snapshot, ontology version, window, refs, hits, unknowns, input digest, trial/no side effects",
@@ -45,7 +46,7 @@ def _parse_time(value, label="time"):
         raise ValidationError(f"invalid RFC3339 {label} {value!r}") from None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
+    return parsed.astimezone(timezone.utc).isoformat()
 
 
 def _split_ref(ref: object) -> tuple[str, str]:
@@ -80,6 +81,10 @@ def _normalize_window(window):
     end_dt = _parse_time(end, "window.end") if end not in (None, "") else None
     if start_dt and end_dt and start_dt > end_dt:
         raise ValidationError("window start must not be after end")
+    if isinstance(window, dict) and window.get("mode") == "compare_endpoints":
+        if not start_dt or not end_dt or start_dt == end_dt:
+            raise ValidationError("请填写不同的起止时间。")
+        return {"mode": "compare_endpoints", "start": start_dt, "end": end_dt}
     return {"start": start_dt, "end": end_dt}
 
 
@@ -125,10 +130,11 @@ class RuleTraceService:
         op = node.get("op")
         actual = _actual(obj, field)
         expected = node.get("value")
-        unknown = (actual is MISSING or actual is None) and op not in _NULL_OPS
+        unknown = (field in obj.get("_restricted_fields", ())
+                   or ((actual is MISSING or actual is None) and op not in _NULL_OPS))
         trace = {"field": field, "op": op, "expected": deepcopy(expected),
                  "actual": None if actual is MISSING else deepcopy(actual),
-                 "missing": actual is MISSING, "result": "unknown" if unknown else "unknown"}
+                 "missing": actual is MISSING, "result": "unknown"}
         if unknown:
             return trace
         # Same pure operator implementation as the published rule engine.
@@ -165,10 +171,30 @@ class RuleTraceService:
         trace = self._leaf_trace(node, obj)
         return trace["result"], [trace]
 
+    def _visible(self, wid, actor, obj):
+        if not obj or self._ctx.security is None:
+            return obj
+        rows = self._ctx.security.filter_objects(wid, actor, [obj], resource_type=obj["type"])
+        if not rows:
+            return None
+        # A masked placeholder must never participate in a rule comparison.
+        props = rows[0].get("properties", {})
+        hidden = self._platform.objects._masked_fields(wid, actor, obj["type"])
+        hidden |= {k for k, v in obj["properties"].items() if k not in props or props[k] != v}
+        return {**rows[0], "_restricted_fields": hidden,
+                "properties": {k: v for k, v in props.items() if k not in hidden}}
+
     def _evaluate_object(self, workspace_id: str, actor: str, rule: RuleSpec,
-                         ref: str) -> tuple[dict | None, dict | None]:
+                         ref: str, at: str | None = None) -> tuple[dict | None, dict | None]:
         gateway = self._ctx.gateway_for(workspace_id)
-        obj = gateway.get_object(ref)
+        obj = self._visible(workspace_id, actor, gateway.get_object(ref))
+        if at and obj is not None:
+            old = self._platform.history.object_at_time(workspace_id, actor, ref, at)
+            if not old or not old["exists"] or not old["head_seq"]:
+                obj = None
+            else:
+                hidden = obj.get("_restricted_fields", set())
+                obj = {**obj, "properties": {k: v for k, v in old["properties"].items() if k not in hidden}}
         if obj is None:
             return None, {"rule_id": rule.id, "rule_version": rule.version,
                           "object_ref": ref, "reason": "missing_object",
@@ -200,13 +226,17 @@ class RuleTraceService:
                 relation = str(spec.get("relation") or "")
                 children = []
                 for child_ref in (gateway.related(ref, relation) or []) if relation else []:
-                    child = gateway.get_object(child_ref)
-                    if isinstance(child, dict):
-                        children.append(child)
+                    child = self._visible(workspace_id, actor, gateway.get_object(child_ref))
+                    if not child:
+                        raise ValidationError("incomplete relation scope")
+                    children.append(child)
                 eval_result = evaluate_aggregate_rule(rule, obj, children)
             except Exception:
                 eval_result = None
-            if eval_result is None or not eval_result.violations:
+            if eval_result is None:
+                return None, {"rule_id": rule.id, "object_ref": ref, "reason": "incomplete_aggregate",
+                              "message": "聚合对象范围不完整，无法判断。"}
+            if not eval_result.violations:
                 return None, None
             violation = eval_result.violations[0]
             hit = {"rule_id": rule.id, "rule_name": rule.name,
@@ -265,9 +295,12 @@ class RuleTraceService:
                            refs: list[str], window) -> tuple[list[dict], list[dict]]:
         rule = RuleSpec.from_dict(row)
         hits, unknowns = [], []
+        at = (window["end"] if isinstance(window, dict) and window.get("mode") == "compare_endpoints" else None)
+        if at and rule.kind == "aggregate":
+            raise ValidationError("关系历史不完整，聚合规则仅支持当前状态试算。")
         for ref in refs:
             _split_ref(ref)
-            hit, unknown = self._evaluate_object(workspace_id, actor, rule, ref)
+            hit, unknown = self._evaluate_object(workspace_id, actor, rule, ref, at)
             if hit:
                 hits.append(hit)
             if unknown:
@@ -278,6 +311,20 @@ class RuleTraceService:
         unknowns.sort(key=lambda item: (str(item.get("object_ref") or ""),
                                          str(item.get("reason") or "")))
         return hits, unknowns
+
+    def _comparison(self, wid, actor, rule, refs, window, hits, unknowns):
+        if not window or window.get("mode") != "compare_endpoints":
+            return None
+        earlier, missing = self._evaluate_snapshot(wid, actor, rule, refs, {**window, "end": window["start"]})
+        def states(violations, absent):
+            state = {ref: "clear" for ref in refs}
+            state.update({hit["object_ref"]: "hit" for hit in violations})
+            state.update({item["object_ref"]: "unknown" for item in absent})
+            return state
+        before, after = states(earlier, missing), states(hits, unknowns)
+        return {"start": window["start"], "end": window["end"], "hits": earlier,
+                "unknowns": missing, "changes": [
+                    {"object_ref": ref, "start": before[ref], "end": after[ref]} for ref in refs]}
 
     def evaluate(self, workspace_id: str, actor: str, rule_version,
                  object_refs: list[str], window=None) -> dict:
@@ -291,7 +338,12 @@ class RuleTraceService:
             _split_ref(ref)
         row = self._resolve_rule(workspace_id, rule_version)
         window_norm = _normalize_window(window)
-        hits, unknowns = self._evaluate_snapshot(workspace_id, actor, row, refs, window)
+        if window_norm and window_norm.get("mode") == "compare_endpoints":
+            if window_norm["end"] > _parse_time(self._ctx.clock()):
+                raise ValidationError("结束时间不能晚于当前时间。")
+        hits, unknowns = self._evaluate_snapshot(workspace_id, actor, row, refs, window_norm)
+        comparison = self._comparison(workspace_id, actor, row, refs, window_norm, hits, unknowns)
+        complete = not unknowns and not (comparison or {}).get("unknowns")
         evidence_ref = "rule_eval_evidence_" + self._ctx.id_factory()
         ontology = published_ontology_row(self._ctx, workspace_id) or {}
         input_digest = _digest({"rule": row, "object_refs": refs,
@@ -302,7 +354,7 @@ class RuleTraceService:
                     "rule_id": row.get("id"), "rule_version": row.get("version"),
                     "rule_label": f"{row.get('id')}@v{row.get('version')}",
                     "rule": deepcopy(row), "object_refs": refs,
-                    "window": window_norm,
+                    "window": window_norm, "comparison": comparison,
                     "ontology_id": ontology.get("id"),
                     "ontology_version": ontology.get("version"),
                     "hits": deepcopy(hits), "unknowns": deepcopy(unknowns),
@@ -319,12 +371,12 @@ class RuleTraceService:
                 "rule_version": row.get("version"),
                 "rule_label": evidence["rule_label"],
                 "rule": deepcopy(row), "object_refs": refs,
-                "window": window_norm, "hits": hits, "unknowns": unknowns,
+                "window": window_norm, "hits": hits, "unknowns": unknowns, "comparison": comparison,
                 "evidence_ref": evidence_ref, "hit_count": len(hits),
                 "unknown_count": len(unknowns),
                 "passed": not any(hit.get("severity") == "error" for hit in hits)
-                and not unknowns,
-                "complete": not unknowns, "trial": True, "side_effects": False,
+                and complete,
+                "complete": complete, "trial": True, "side_effects": False,
                 "priority": row.get("priority"), "severity": row.get("severity")}
 
     def get_evidence(self, workspace_id: str, actor: str, evidence_ref: str) -> dict:
@@ -332,6 +384,17 @@ class RuleTraceService:
         row = self._ctx.repo.get(EVIDENCE_KIND, workspace_id, evidence_ref)
         if row is None:
             raise NotFoundError(f"rule evidence not found: {evidence_ref!r}")
+        if row.get("object_refs") and row.get("rule"):
+            # A different collaborator may read a trial only if visible results
+            # still match the exact recorded rule and facts.
+            hits, unknowns = self._evaluate_snapshot(workspace_id, actor, row["rule"],
+                                                      row["object_refs"], row.get("window"))
+            comparison = self._comparison(workspace_id, actor, row["rule"], row["object_refs"],
+                                          row.get("window"), hits, unknowns)
+            if row.get("hits") != hits or row.get("unknowns") != unknowns or row.get("comparison") != comparison:
+                if row.get("actor") != actor:
+                    raise AccessDeniedError("当前可见范围无法还原该试算。")
+                raise ConcurrencyConflictError("试算数据或权限已变化，请重新核对规则。")
         return row
 
     def replay(self, workspace_id: str, actor: str, rule_version: str,

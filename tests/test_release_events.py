@@ -150,11 +150,12 @@ def test_transaction_rolls_back_all_writes(tmp_path):
     assert platform.ctx.repo.get("probe", wid, "p1") is None
 
 
-def test_sqlite_transaction_rolls_back(tmp_path):
+def test_sqlite_transaction_rolls_back(tmp_path, request):
     from onto_platform.bootstrap import PlatformConfig, build_platform
 
     platform = build_platform(PlatformConfig(
         store="sqlite", db_path=str(tmp_path / "p.db")))
+    request.addfinalizer(platform.close)
     wid = platform.workspaces.create("事务", actor="admin")["id"]
     with pytest.raises(RuntimeError):
         with platform.ctx.transaction():

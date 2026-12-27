@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from ..errors import NotFoundError, ValidationError
+from ..errors import ConcurrencyConflictError, NotFoundError, ValidationError
 from ..ports.runtime import SchemaPayload
 from .common import ApplicationContext
 from .events import EventLog
@@ -112,7 +112,8 @@ def missing_capability_ids(ctx: ApplicationContext, workspace_id: str,
 
 def deploy_release(ctx: ApplicationContext, workspace_id: str, actor: str,
                    release_id: str, *, action: str = "release.deployed",
-                   ring: str = DEPLOYMENT_ID) -> dict:
+                   ring: str = DEPLOYMENT_ID, workflow: dict | None = None,
+                   expected_baseline: str | None = None) -> dict:
     """Point a runtime ring (current/canary) at a Release.
 
     Installing the payload and moving the pointer are separate steps: the
@@ -152,6 +153,16 @@ def deploy_release(ctx: ApplicationContext, workspace_id: str, actor: str,
         "actor": actor,
     }
     with ctx.transaction():
+        current = ctx.repo.get("deployment", workspace_id, ring) or {}
+        if current.get("status") == "pending":
+            raise ConcurrencyConflictError("已有发布正在进行，请先确认发布结果。")
+        if workflow:
+            from .task_recovery import require_claim
+            require_claim(ctx, workspace_id, actor, workflow)
+            if current.get("release_id") != expected_baseline:
+                raise ConcurrencyConflictError("生效版本已变更，请重新预览。")
+            pending["workflow"] = workflow
+            ctx.save_versioned("deployment_task", {**pending, "id": workflow["claim_id"]}, 0)
         ctx.repo.put("deployment", workspace_id, ring, pending)
         EventLog(ctx).emit(
             "deployment.pending", workspace_id, actor, "deployment", ring,
@@ -187,12 +198,13 @@ def deploy_release(ctx: ApplicationContext, workspace_id: str, actor: str,
                   "last_error": f"{type(exc).__name__}: {exc}",
                   "failed_at": ctx.clock()}
         try:
+            if workflow:
+                ctx.save("deployment_task", {**failed, "id": workflow["claim_id"]})
             if pending["base_release_id"]:
                 # the serving pointer must never point at an uncommitted
                 # release: restore the previous active deployment
-                restored = {**failed, "release_id": pending["base_release_id"],
+                restored = {**previous, "id": ring, "workspace_id": workspace_id,
                             "status": "active", "restored_at": ctx.clock()}
-                restored.pop("last_error", None)
                 ctx.repo.put("deployment", workspace_id, ring, restored)
             else:
                 ctx.repo.put("deployment", workspace_id, ring, failed)
@@ -213,6 +225,8 @@ def deploy_release(ctx: ApplicationContext, workspace_id: str, actor: str,
     if ring == CANARY_ID:
         deployment["promoted"] = False
     with ctx.transaction():
+        if workflow:
+            ctx.save("deployment_task", {**deployment, "id": workflow["claim_id"]})
         ctx.repo.put("deployment", workspace_id, ring, deployment)
         EventLog(ctx).emit(
             action, workspace_id, actor, "deployment", ring,

@@ -376,7 +376,8 @@ class ModelEvaluationService:
             else:
                 total_usage["autonomous_success_rate"] = None
         run_ref = "model_eval_run_" + self._ctx.id_factory()
-        record = {"id": run_ref, "run_ref": run_ref, "schema": EVAL_SCHEMA,
+        record = {"source": "simulation", "release_eligible": False,
+                  "id": run_ref, "run_ref": run_ref, "schema": EVAL_SCHEMA,
                   "workspace_id": workspace_id, "manifest_ref": manifest_ref,
                   "manifest_digest": manifest.get("digest"),
                   "revision": manifest.get("revision"), "mode": mode,

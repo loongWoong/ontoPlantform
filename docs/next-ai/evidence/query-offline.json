@@ -1,0 +1,90 @@
+{
+  "suite": "object_query_smoke",
+  "model": null,
+  "source": "offline",
+  "attempts": [
+    {
+      "dataset": "industry.equipment_maintenance",
+      "revision": "2026-02-03.1",
+      "prompt": "从{'Site': '设备所在站点', 'Equipment': '运行中的设备', 'MaintenanceOrder': '设备运维工单'}选择与「设备所在站点」对应的类型，仅返回含object_type的JSON。",
+      "expected": "Site",
+      "ok": true,
+      "selected": "Site",
+      "count": 2,
+      "expected_count": 2
+    },
+    {
+      "dataset": "industry.equipment_maintenance",
+      "revision": "2026-02-03.1",
+      "prompt": "从{'Site': '设备所在站点', 'Equipment': '运行中的设备', 'MaintenanceOrder': '设备运维工单'}选择与「运行中的设备」对应的类型，仅返回含object_type的JSON。",
+      "expected": "Equipment",
+      "ok": true,
+      "selected": "Equipment",
+      "count": 2,
+      "expected_count": 2
+    },
+    {
+      "dataset": "industry.equipment_maintenance",
+      "revision": "2026-02-03.1",
+      "prompt": "从{'Site': '设备所在站点', 'Equipment': '运行中的设备', 'MaintenanceOrder': '设备运维工单'}选择与「设备运维工单」对应的类型，仅返回含object_type的JSON。",
+      "expected": "MaintenanceOrder",
+      "ok": true,
+      "selected": "MaintenanceOrder",
+      "count": 1,
+      "expected_count": 1
+    },
+    {
+      "dataset": "industry.finance_lease",
+      "revision": "2026-03-31.1",
+      "prompt": "从{'Lessee': '承租企业', 'Equipment': '租赁物', 'LeaseContract': '融资租赁合同'}选择与「承租企业」对应的类型，仅返回含object_type的JSON。",
+      "expected": "Lessee",
+      "ok": true,
+      "selected": "Lessee",
+      "count": 2,
+      "expected_count": 2
+    },
+    {
+      "dataset": "industry.finance_lease",
+      "revision": "2026-03-31.1",
+      "prompt": "从{'Lessee': '承租企业', 'Equipment': '租赁物', 'LeaseContract': '融资租赁合同'}选择与「租赁物」对应的类型，仅返回含object_type的JSON。",
+      "expected": "Equipment",
+      "ok": true,
+      "selected": "Equipment",
+      "count": 2,
+      "expected_count": 2
+    },
+    {
+      "dataset": "industry.finance_lease",
+      "revision": "2026-03-31.1",
+      "prompt": "从{'Lessee': '承租企业', 'Equipment': '租赁物', 'LeaseContract': '融资租赁合同'}选择与「融资租赁合同」对应的类型，仅返回含object_type的JSON。",
+      "expected": "LeaseContract",
+      "ok": true,
+      "selected": "LeaseContract",
+      "count": 3,
+      "expected_count": 3
+    },
+    {
+      "dataset": "industry.highway_toll",
+      "revision": "2026-06-08.1",
+      "prompt": "从{'Operator': '通行费归属的运营单位', 'TollRecord': '一条站点通行流水（金额单位为分）'}选择与「通行费归属的运营单位」对应的类型，仅返回含object_type的JSON。",
+      "expected": "Operator",
+      "ok": true,
+      "selected": "Operator",
+      "count": 3,
+      "expected_count": 3
+    },
+    {
+      "dataset": "industry.highway_toll",
+      "revision": "2026-06-08.1",
+      "prompt": "从{'Operator': '通行费归属的运营单位', 'TollRecord': '一条站点通行流水（金额单位为分）'}选择与「一条站点通行流水（金额单位为分）」对应的类型，仅返回含object_type的JSON。",
+      "expected": "TollRecord",
+      "ok": true,
+      "selected": "TollRecord",
+      "count": 5,
+      "expected_count": 5
+    }
+  ],
+  "passed": 8,
+  "total": 8,
+  "release_eligible": false
+}

@@ -14,7 +14,6 @@ import json
 import threading
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 
 import pytest
 
@@ -111,7 +110,9 @@ def seed_workspace(platform):
 
 @pytest.fixture()
 def platform():
-    return make_platform()
+    from contextlib import closing
+    with closing(make_platform()) as instance:
+        yield instance
 
 
 @pytest.fixture()
@@ -128,20 +129,26 @@ def empty_workspace(platform):
 @pytest.fixture()
 def sqlite_platform(tmp_path):
     """A platform whose design-time store is a real SQLite file."""
-    return build_platform(PlatformConfig(
-        store="sqlite", db_path=str(tmp_path / "platform.db")))
+    from contextlib import closing
+    with closing(build_platform(PlatformConfig(
+            store="sqlite", db_path=str(tmp_path / "platform.db")))) as instance:
+        yield instance
 
 
 @pytest.fixture()
 def http_server(platform, workspace_id):
     """(base_url, workspace_id) with the real REST handler on a free port."""
-    from onto_platform.interfaces.api import build_handler
+    from onto_platform.interfaces.api import PlatformHTTPServer, build_handler
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), build_handler(platform))
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    base = f"http://127.0.0.1:{httpd.server_address[1]}"
-    yield base, workspace_id
-    httpd.shutdown()
+    httpd = PlatformHTTPServer(("127.0.0.1", 0), build_handler(platform))
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval":0.03}, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_address[1]}", workspace_id
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join()
 
 
 def http_get(base: str, path: str):

@@ -9,6 +9,7 @@ from typing import Any
 
 from ..errors import ConcurrencyConflictError, NotFoundError, ValidationError
 from .common import ApplicationContext
+from .mapping_scan import scan
 
 MAPPING_SCHEMA = "onto.ontology-mapping/1"
 MAPPING_DRAFT_KIND = "mapping_draft"
@@ -22,7 +23,7 @@ NULL_POLICIES = {"error", "nullable", "default"}
 def mapping_contract() -> dict:
     return {
         "schema": MAPPING_SCHEMA,
-        "validate": "mapping.validate(draft_ref, snapshot_ref, key_fields[]) -> report_ref, blockers[]",
+        "validate": "mapping.validate(draft_ref, snapshot_ref, key_fields[], full=false) -> report_ref, blockers[]",
         "configure": "per-field source_field, transform, null_policy/default, target_property, key",
         "report_binding": "draft digest + snapshot digest + mapping version; either change requires revalidation",
         "composite_key": "explicit confirm_keys required before composite key validation can pass",
@@ -104,10 +105,8 @@ class OntologyMapping:
                                  or row["source_field"] in keys)
         previous = self._spec(workspace_id, draft_ref) or {}
         version = int(previous.get("version") or 0) + 1
-        confirmed = previous.get("confirmed_key_fields")
-        if keys and list(confirmed or []) != keys:
-            # A changed candidate key requires an explicit fresh confirmation.
-            confirmed = None
+        # A new mapping, source or transformation always needs a fresh confirmation.
+        confirmed = None
         spec = {"id": draft_ref, "workspace_id": workspace_id,
                 "schema": MAPPING_SCHEMA, "draft_ref": draft_ref,
                 "snapshot_ref": snapshot_ref, "asset": asset or previous.get("asset"),
@@ -162,8 +161,12 @@ class OntologyMapping:
         if op == "lower":
             return value.lower() if isinstance(value, str) else value
         if op in ("int", "integer"):
+            if isinstance(value, bool) or isinstance(value, float) and not value.is_integer():
+                raise ValueError("lossy integer conversion")
             return int(value)
         if op in ("float", "decimal"):
+            if isinstance(value, bool):
+                raise ValueError("not a number")
             return float(value)
         if op == "bool":
             if isinstance(value, bool):
@@ -201,27 +204,13 @@ class OntologyMapping:
             return isinstance(value, bool)
         return True
 
-    def _key_source_fields(self, spec: dict, key_fields: list[str]) -> list[str]:
-        result = []
-        by_target = {row["target_property"]: row["source_field"] for row in spec.get("fields") or []}
-        by_source = {row["source_field"] for row in spec.get("fields") or []}
-        for key in key_fields:
-            if key in by_target:
-                result.append(by_target[key])
-            elif key in by_source:
-                result.append(key)
-            else:
-                result.append(key)
-        return result
-
     def _validate(self, workspace_id: str, actor: str, draft_ref: str,
                   snapshot_ref: str, key_fields: list[str],
-                  write_report: bool = True) -> dict:
+                  write_report: bool = True, *, full: bool = False) -> dict:
         draft = self._draft(workspace_id, draft_ref)
         snapshot = self._snapshot(workspace_id, snapshot_ref)
         spec = self._spec(workspace_id, draft_ref)
         blockers: list[dict] = []
-        fields_report: list[dict] = []
         if spec is None:
             spec = {"draft_ref": draft_ref, "workspace_id": workspace_id,
                     "fields": [], "key_fields": [], "version": 0,
@@ -248,7 +237,6 @@ class OntologyMapping:
                              "target_type": target_type,
                              "message": "target object type is missing in draft"})
         target_props = (target_obj or {}).get("properties") or {}
-        sample = asset.get("sample") or []
         mapped_targets = set()
         for field in spec.get("fields") or []:
             target = field.get("target_property")
@@ -270,49 +258,6 @@ class OntologyMapping:
                 blockers.append({"code": "invalid_null_policy", "severity": "error",
                                  "field": target, "null_policy": field.get("null_policy"),
                                  "message": "unknown null policy"})
-            samples_out = []
-            errors = 0
-            for index, row in enumerate(sample[:5]):
-                before = row.get(source)
-                after = None
-                status = "ok"
-                if before is None or before == "":
-                    policy = field.get("null_policy") or "error"
-                    if policy == "error":
-                        status = "null_error"
-                        errors += 1
-                    elif policy == "default":
-                        after = deepcopy(field.get("default"))
-                    # nullable keeps None
-                else:
-                    try:
-                        after = self._transform(before, field.get("transform") or "raw")
-                        if target in target_props and not self._matches_type(
-                                after, str(target_props[target].get("type") or "")):
-                            status = "type_mismatch"
-                            errors += 1
-                    except Exception as exc:
-                        status = "transform_error"
-                        after = None
-                        errors += 1
-                        if not any(b.get("code") == "transform_error"
-                                   and b.get("field") == target for b in blockers):
-                            blockers.append({"code": "transform_error", "severity": "error",
-                                             "field": target, "message": str(exc)})
-                samples_out.append({"index": index, "before": before, "after": after,
-                                    "status": status})
-            if any(item.get("status") == "null_error" for item in samples_out):
-                blockers.append({"code": "null_value", "severity": "error",
-                                 "field": target, "message": "null value violates error policy"})
-            if any(item.get("status") == "type_mismatch" for item in samples_out):
-                blockers.append({"code": "type_mismatch", "severity": "error",
-                                 "field": target, "message": "transformed value type does not match target"})
-            fields_report.append({"source_field": source, "target_property": target,
-                                  "transform": field.get("transform") or "",
-                                  "null_policy": field.get("null_policy") or "error",
-                                  "default": field.get("default"),
-                                  "is_key": bool(field.get("is_key")),
-                                  "samples": samples_out, "errors": errors})
         # Required target properties without a field mapping.
         for prop_name, prop in target_props.items():
             if prop.get("required") and prop_name not in mapped_targets:
@@ -330,29 +275,14 @@ class OntologyMapping:
                              "key_fields": keys, "fix": {"action": "confirm_keys",
                                                          "key_fields": keys},
                              "message": "人工确认复合键后才能继续"})
-        if len(keys) == 1 and keys[0] in (confirmed or []) and len(keys) > 1:
-            pass
-        source_keys = self._key_source_fields(spec, keys)
-        if keys and all(k in columns for k in source_keys):
-            counts: dict[tuple, int] = {}
-            for row in sample:
-                key = tuple(row.get(field) for field in source_keys)
-                counts[key] = counts.get(key, 0) + 1
-            duplicated = [{"values": dict(zip(keys, key)), "count": count}
-                          for key, count in counts.items() if count > 1]
-            if duplicated:
-                blockers.append({"code": "duplicate_key", "severity": "error",
-                                 "key_fields": keys, "duplicates": duplicated[:20],
-                                 "fix": {"action": "choose_composite_key",
-                                         "suggestion": "补充站点等字段组成联合键后确认重验"},
-                                 "message": "key values repeat in the snapshot sample"})
+        fields_report, coverage = scan(self, snapshot, asset, spec, target_props, keys, blockers, full=full)
         draft_digest = _draft_digest(draft)
         snapshot_digest = snapshot.get("digest") or _digest(snapshot.get("assets") or [])
         report_seed = {"draft_ref": draft_ref, "draft_digest": draft_digest,
                        "snapshot_ref": snapshot_ref, "snapshot_digest": snapshot_digest,
                        "mapping_version": spec.get("version"), "key_fields": keys,
                        "confirmed_key_fields": confirmed,
-                       "blockers": blockers, "fields": fields_report}
+                       "blockers": blockers, "fields": fields_report, "coverage": coverage}
         report_ref = "mapping_report_" + _digest(report_seed)[:16]
         report = {"id": report_ref, "report_ref": report_ref, "schema": MAPPING_SCHEMA,
                   "workspace_id": workspace_id, "draft_ref": draft_ref,
@@ -362,21 +292,20 @@ class OntologyMapping:
                   "confirmed_key_fields": list(confirmed or []),
                   "blockers": blockers, "fields": fields_report,
                   "valid": not blockers,
-                  "coverage": {"sample_rows": len(sample), "total_rows": asset.get("total_count",
-                              asset.get("row_count")), "asset": asset_name,
-                              "sample_limit": asset.get("sample_limit"),
-                              "full_scope": not bool(asset.get("truncated"))},
+                  "coverage": coverage,
                   "created_at": self._ctx.clock(), "actor": actor}
         if write_report:
             self._ctx.repo.put(REPORT_KIND, workspace_id, report_ref, report)
         return report
 
     def validate(self, workspace_id: str, actor: str, draft_ref: str,
-                 snapshot_ref: str, key_fields: list[str] | None = None) -> dict:
-        self._ctx.require(actor, workspace_id, "viewer")
+                 snapshot_ref: str, key_fields: list[str] | None = None, *, full: bool = False) -> dict:
+        if type(full) is not bool:
+            raise ValidationError("full must be a boolean")
+        self._ctx.require(actor, workspace_id, "editor" if full else "viewer")
         spec = self._spec(workspace_id, draft_ref)
         keys = list(key_fields) if key_fields is not None else list((spec or {}).get("key_fields") or [])
-        return self._validate(workspace_id, actor, draft_ref, snapshot_ref, keys)
+        return self._validate(workspace_id, actor, draft_ref, snapshot_ref, keys, full=full)
 
     def _current_report(self, workspace_id: str, report_ref: str,
                         draft_ref: str, draft_digest: str) -> dict:
