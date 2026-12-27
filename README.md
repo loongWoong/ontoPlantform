@@ -417,6 +417,49 @@ python scripts/axe_v03.py                 # 可访问性门禁，需 playwright 
 
 这些是 v0.1 的边界而非遗漏，升级路径已在治理模型中预留。
 
+## Docker 部署到 NAS（飞牛）
+
+项目已提供 `Dockerfile`、`docker-compose.yml` 和 `scripts/deploy_nas.sh`。镜像构建阶段将 Python 平台与已提交的 React 控制台打包为 wheel，运行期不需要 Node；SQLite 数据库与运行时目录持久化到 Docker volume `ontoplatform_data`。
+
+在 Mac 本地准备一个不会被提交的 `.env`（`ONTO_API_TOKEN` 是必需项；可用 `openssl rand -hex 24` 生成）：
+
+```bash
+cat > .env <<'EOF'
+ONTO_API_TOKEN=请替换为随机令牌
+ONTO_API_TOKEN_ACTOR=admin
+ONTO_HOST_PORT=8080
+PYTHON_IMAGE=docker.1panel.live/library/python:3.12-slim
+EOF
+chmod 600 .env
+```
+
+然后执行：
+
+```bash
+./scripts/deploy_nas.sh
+# 先设置自己的 NAS SSH 地址，例如 NAS_HOST=user@nas.example.invalid：
+NAS_HOST=user@nas.example.invalid ./scripts/deploy_nas.sh
+# 可选：REMOTE_ROOT=... ONTO_HOST_PORT=8080 ./scripts/deploy_nas.sh
+```
+
+脚本会通过已有的 SSH 免密登录创建远端目录，将当前工作区（排除 `.env`、数据库、缓存和依赖目录）同步到 NAS；若远端目录是 Git checkout，会先尝试 `git pull --ff-only`，否则使用已同步文件构建并执行 `docker compose up -d --build`。NAS 到 GitHub 连接不可用时，这仍能完成部署。也可只执行 `./scripts/deploy_nas.sh --skip-sync` 在远端已有源码时重建。
+
+修改前端源码后，可在同步时让脚本自动构建并上传 React 产物：
+
+```bash
+ONTO_BUILD_FRONTEND=1 ./scripts/deploy_nas.sh
+```
+
+访问 `http://<NAS_HOST>:<HOST_PORT>`（默认端口为 `8080`）。由于 API 按安全策略拒绝无令牌的非回环绑定，首次打开页面会在控制台显示访问令牌输入框；粘贴 `.env` 中的 `ONTO_API_TOKEN` 后验证进入。也可直接检查：
+
+```bash
+curl http://nas.internal:8080/api/health
+curl -H "Authorization: Bearer $ONTO_API_TOKEN" http://nas.internal:8080/api/workspaces
+ssh "$NAS_HOST" 'docker ps && docker logs --tail 50 onto-platform'
+```
+
+`Dockerfile` 使用可配置的 `PYTHON_IMAGE` 基础镜像；若 NAS 配置的镜像源不可用，可在 `.env` 中改用它可访问的 Python 3.12 slim 镜像地址后重新执行脚本。不要把 `.env` 提交到 Git，也不要在日志或分享链接中暴露其中的令牌。
+
 ## 开发与验证
 
 ```bash

@@ -1,0 +1,15 @@
+.git
+.github
+.onto
+.pytest_cache
+**/__pycache__
+**/*.py[cod]
+*.egg-info
+.venv
+frontend/node_modules
+frontend/.vite-tmp
+docs
+tests
+examples
+node_modules
+.onto-backup*

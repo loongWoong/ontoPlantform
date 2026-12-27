@@ -1,0 +1,31 @@
+name: ${COMPOSE_PROJECT_NAME:-onto-platform}
+
+services:
+  platform:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PYTHON_IMAGE: "${PYTHON_IMAGE:-python:3.12-slim}"
+    image: ${PROJECT_NAME:-onto-platform}:local
+    container_name: ${CONTAINER_NAME:-onto-platform}
+    ports:
+      - "${HOST_PORT:-${ONTO_HOST_PORT:-8080}}:8100"
+    environment:
+      ONTO_LLM_MODEL: "${ONTO_LLM_MODEL:-deepseek-v4-flash}"
+      ONTO_LLM_API_KEY: "${ONTO_LLM_API_KEY:-}"
+      ONTO_LLM_BASE_URL: "${ONTO_LLM_BASE_URL:-}"
+      # API refuses non-loopback binds unless bearer authentication is enabled.
+      ONTO_API_TOKEN: "${ONTO_API_TOKEN:?set ONTO_API_TOKEN before starting the LAN container}"
+      ONTO_API_TOKEN_ACTOR: "${ONTO_API_TOKEN_ACTOR:-api-client}"
+      ONTO_SESSION_SECRET: "${ONTO_SESSION_SECRET:-}"
+      ONTO_LOCAL_ACTOR: "${ONTO_LOCAL_ACTOR:-}"
+      DB: /data/platform.db
+      ONTO_CODE_DIR: /data/code
+    volumes:
+      - platform_data:/data
+    restart: unless-stopped
+
+volumes:
+  platform_data:
+    name: ${COMPOSE_PROJECT_NAME:-onto-platform}_data

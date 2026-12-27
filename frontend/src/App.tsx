@@ -76,6 +76,51 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { err: Error | nu
   }
 }
 
+function TokenGate() {
+  const { authMode, token, setToken, online } = usePlatform();
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+  const primaryRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (online && (authMode === "token" || authMode === "token+session") && !token) {
+      const timer = window.setTimeout(() => primaryRef.current?.focus(), 0);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [authMode, online, token]);
+  if (token || (online && authMode !== "token" && authMode !== "token+session")) return null;
+  const submit = async () => {
+    const next = draft.trim();
+    if (!next) { setError("请输入部署时设置的 ONTO_API_TOKEN"); return; }
+    try {
+      const res = await fetch("/api/workspaces", {
+        headers: { Accept: "application/json", Authorization: `Bearer ${next}` },
+      });
+      if (!res.ok) throw new Error(`令牌验证失败（HTTP ${res.status}）`);
+      setToken(next);
+      setDraft("");
+      setError("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "令牌验证失败");
+    }
+  };
+  if (!online && !token && !["token", "token+session"].includes(authMode)) return null;
+  return (
+    <div className="fatal" role="dialog" aria-label="访问令牌">
+      <div className="page-kicker">Secure deployment</div>
+      <h1>输入访问令牌</h1>
+      <p className="muted">Docker / 局域网部署需要 Bearer 访问令牌。令牌只保存在当前标签页的 sessionStorage。</p>
+      <div className="inline-create wrap">
+        <input type="password" autoComplete="off" aria-label="访问令牌" value={draft}
+               ref={primaryRef} placeholder="ONTO_API_TOKEN"
+               onChange={e => setDraft(e.target.value)} />
+        <Btn onClick={submit}>验证并进入</Btn>
+      </div>
+      {error && <p role="alert" className="muted">{error}</p>}
+    </div>
+  );
+}
+
 function Shell() {
   const { nav, wid, workspaceName, go, params, setAiOpen, aiOpen } = usePlatform();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(LS.collapsed) === "1");
@@ -215,6 +260,8 @@ function Shell() {
   }, []);
 
   return (
+    <>
+    <TokenGate />
     <div className={"app" + (collapsed ? " nav-collapsed" : "") + (navOpen ? " nav-open" : "")}>
       <a className="skip-link" href="#main-content">跳到主内容</a>
       {navOpen && <button type="button" className="nav-scrim" aria-label="关闭导航" onClick={() => setNavOpen(false)} />}
@@ -255,6 +302,7 @@ function Shell() {
       {aiOpen && <AiDrawer />}
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
     </div>
+    </>
   );
 }
 
